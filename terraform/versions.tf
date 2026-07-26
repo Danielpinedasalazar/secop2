@@ -15,6 +15,6 @@ terraform {
 }
 
 provider "google" {
-  project = "secop2-project"
+  project = var.project_id
   region  = "us-central1"
 }
