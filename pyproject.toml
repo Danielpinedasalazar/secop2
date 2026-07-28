@@ -19,3 +19,6 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/secop_elt"]
+
+[project.scripts]
+secop-elt = "secop_elt.extract:main"
