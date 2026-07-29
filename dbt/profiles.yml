@@ -1,0 +1,40 @@
+secop:
+  target: dev
+  outputs:
+    dev:
+      type: bigquery
+
+      # oauth = Application Default Credentials, from
+      # `gcloud auth application-default login`. No keyfile.
+      method: oauth
+
+      # dbt authenticates as YOU, then mints a short-lived token as this SA.
+      # Requires roles/iam.serviceAccountTokenCreator, which Terraform granted.
+      # The SA holds dataViewer on raw and dataEditor on staging + marts, so
+      # a broken model cannot touch the landing zone.
+      impersonate_service_account: sa-secop-dbt@secop2-project.iam.gserviceaccount.com
+
+      project: secop2-project
+
+      # Default output dataset. Overridden per-model group in dbt_project.yml.
+      dataset: secop_staging
+
+      # MUST match the datasets and the GCS bucket. A mismatch produces
+      # "Not found: Dataset" errors that look like a permissions problem.
+      location: us-central1
+
+      # Concurrent BigQuery jobs. 4 is comfortable; the free tier has no
+      # concurrency limit that matters at this scale.
+      threads: 4
+
+      # interactive = run now. The alternative, batch, queues the job and can
+      # wait indefinitely - fine for scheduled work, painful when iterating.
+      priority: interactive
+
+      # Hard ceiling per query. A full staging build over the JSON payload
+      # scans ~10GB; 20GB leaves headroom while killing a runaway before it
+      # costs anything. BigQuery aborts the job rather than billing you.
+      maximum_bytes_billed: 21474836480  # 20 GiB
+
+      job_execution_timeout_seconds: 600
+      job_retries: 1

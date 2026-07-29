@@ -1,0 +1,31 @@
+version: 2
+
+sources:
+  - name: secop_raw
+    database: secop2-project
+    schema: secop_raw
+    description: >
+      Landing zone written by the Python extractor. Append-only, partitioned on
+      ingestion_date (load date, never a business date). 90-day partition expiry.
+
+    # Fail the pipeline if raw has not been refreshed. This is the check that
+    # catches "the extractor silently stopped running" — the failure mode that
+    # otherwise shows up as a stale dashboard nobody questions.
+    freshness:
+      warn_after: {count: 26, period: hour}
+      error_after: {count: 48, period: hour}
+    loaded_at_field: extracted_at
+
+    tables:
+      - name: contratos
+        description: One row per contract per extraction run. Not deduplicated.
+        columns:
+          - name: ingestion_date
+            description: Load date. Partition column, and the dedup ordering key.
+          - name: id_contrato
+            description: >
+              Source contract ID. Not unique — 309 byte-identical duplicate
+              pairs at source (0.005%), plus one row per ingestion_date for
+              contracts seen in multiple runs.
+          - name: payload
+            description: Untouched source record, all 85 fields, as JSON.

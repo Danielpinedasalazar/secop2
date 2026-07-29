@@ -1,0 +1,46 @@
+name: 'secop2'
+version: '1.0.0'
+config-version: 2
+
+profile: 'secop'
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+test-paths: ["tests"]
+seed-paths: ["seeds"]
+snapshot-paths: ["snapshots"]
+
+target-path: "target"
+clean-targets:
+  - "target"
+  - "dbt_packages"
+
+models:
+  secop2:
+    staging:
+      +schema: secop_staging
+      # Views cost nothing to store and always reflect current raw. Staging is
+      # thin (casting, trimming, nulling bad dates) so the compute is trivial.
+      # If a staging model becomes expensive we promote it to a table then.
+      +materialized: table
+
+    intermediate:
+      +schema: secop_staging
+      # Ephemeral = inlined as a CTE into whatever selects from it. No object
+      # in BigQuery at all. Right for logic that exists only to keep marts
+      # readable, wrong for anything queried directly.
+      +materialized: ephemeral
+
+    marts:
+      +schema: secop_marts
+      # Tables, not views: the dashboard hits these on every page load and a
+      # view would re-scan the fact table each time.
+      +materialized: table
+  
+data_tests:
+  secop2:
+    # Failure tables land in secop_staging, where sa-secop-dbt already holds
+    # dataEditor. dbt's default is a dedicated `dbt_test__audit` dataset, which
+    # would require project-level datasets.create - permission this account
+    # deliberately does not have.
+    +schema: secop_staging

@@ -1,0 +1,84 @@
+version: 2
+
+models:
+  - name: stg_contratos
+    description: >
+      One row per signed contract. JSON payload extracted to typed columns,
+      identifiers cast to STRING, impossible dates nulled, categories
+      normalised, deduplicated on id_contrato keeping the latest ingestion.
+    columns:
+
+      - name: id_contrato
+        description: Source contract ID. Unique after deduplication.
+        data_tests:
+          - unique
+          - not_null
+
+      - name: fecha_de_firma
+        description: Signature date. Partition column - never null by construction.
+        data_tests:
+          - not_null
+
+      - name: nit_entidad
+        description: Entity tax ID. STRING, not numeric - leading zeros matter.
+        data_tests:
+          - not_null
+
+      # --- categoricals: warn, not error -------------------------------------
+      # Enumerations came from profiling the full dataset. A new value is worth
+      # knowing about but is not a reason to stop the pipeline - government
+      # reorganisations happen.
+
+      - name: estado_contrato
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['En ejecución', 'Cerrado', 'Modificado', 'Terminado',
+                         'Borrador', 'Aprobado', 'Cancelado', 'Enviado Proveedor',
+                         'Cedido', 'En aprobación', 'Suspendido', 'Prorrogado']
+              config:
+                severity: warn
+
+      - name: orden
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['Territorial', 'Nacional', 'Corporación Autónoma', 'No Definido']
+              config:
+                severity: warn
+
+      - name: rama
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['Ejecutivo', 'Corporación Autónoma', 'Legislativo',
+                         'Judicial', 'No Definido']
+              config:
+                severity: warn
+
+      - name: origen_recursos
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['Distribuido', 'Recursos Propios']
+              config:
+                severity: warn
+
+      - name: destino_gasto
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['Inversión', 'Funcionamiento', 'No Definido', 'No aplica']
+              config:
+                severity: warn
+
+      # --- money -------------------------------------------------------------
+      - name: valor_del_contrato
+        description: Contract value in COP. Zero values nulled during cleaning.
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+                inclusive: false
+              config:
+                where: "valor_del_contrato is not null"

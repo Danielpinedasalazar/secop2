@@ -1,0 +1,9 @@
+[project]
+name = "secop2-dbt"
+version = "0.1.0"
+description = "dbt transformations for SECOP II"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "dbt-core>=1.9",
+    "dbt-bigquery>=1.9",
+]
