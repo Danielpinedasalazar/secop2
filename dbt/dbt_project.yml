@@ -43,4 +43,4 @@ data_tests:
     # dataEditor. dbt's default is a dedicated `dbt_test__audit` dataset, which
     # would require project-level datasets.create - permission this account
     # deliberately does not have.
-    +schema: secop_staging
+    +schema: secop_test_failures

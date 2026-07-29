@@ -53,7 +53,7 @@ resource "google_bigquery_dataset_iam_member" "dbt_raw_read" {
 }
 
 resource "google_bigquery_dataset_iam_member" "dbt_writes" {
-  for_each = toset(["secop_staging", "secop_marts"])
+  for_each = toset(["secop_staging", "secop_marts", "secop_test_failures"])
 
   dataset_id = google_bigquery_dataset.this[each.value].dataset_id
   role       = "roles/bigquery.dataEditor"
