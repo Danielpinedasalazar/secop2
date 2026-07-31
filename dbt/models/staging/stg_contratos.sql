@@ -38,7 +38,7 @@ extracted as (
         -- entity -----------------------------------------------------------
         -- nit_entidad is typed `number` at source but is an identifier.
         -- Leaving it numeric destroys leading zeros and breaks joins.
-        json_value(payload.nit_entidad)               as nit_entidad,
+        json_value(payload.nit_entidad)               as nit_entidad_raw,
         trim(json_value(payload.nombre_entidad))      as nombre_entidad,
         json_value(payload.departamento)              as departamento,
         json_value(payload.ciudad)                    as ciudad,
@@ -100,7 +100,8 @@ cleaned as (
         nullif(referencia_contrato, '-')  as referencia_contrato,
         proceso_de_compra,
 
-        nit_entidad,
+        nit_entidad_raw,
+        substr(nit_entidad_raw, 1, 9) as nit_entidad,
         nombre_entidad,
         departamento,
         ciudad,
@@ -109,7 +110,23 @@ cleaned as (
         entidad_centralizada,
         codigo_entidad,
 
-        documento_proveedor,
+        -- Placeholder IDs, nulled. The column has zero NULLs and zero empty
+        -- strings at source, which reads as perfect coverage and isn't:
+        -- 'No Definido' alone covers 14,915 contracts across 13,693 different
+        -- supplier names. Same trap as valor_pagado = 0 — a sentinel hides the
+        -- gap from every not_null test.
+        --
+        -- NOT truncated, unlike nit_entidad. Length 10 here is 97.5% cédulas,
+        -- so substr(x,1,9) would merge two different people. For entities that
+        -- collision was impossible by construction; here it is guaranteed.
+        case
+            when regexp_contains(documento_proveedor, r'^0+$') then null
+            when upper(trim(documento_proveedor)) in (
+                'NO DEFINIDO', 'N/A', 'NA', 'N.A.', 'X', '.',
+                'NIT', 'AAAAA', '1', '999999999', '900000000'
+            ) then null
+            else documento_proveedor
+        end as documento_proveedor,
         proveedor_adjudicado,
         tipo_doc_proveedor,
         es_pyme = 'Si' as es_pyme,

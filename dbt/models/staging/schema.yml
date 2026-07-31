@@ -6,6 +6,18 @@ models:
       One row per signed contract. JSON payload extracted to typed columns,
       identifiers cast to STRING, impossible dates nulled, categories
       normalised, deduplicated on id_contrato keeping the latest ingestion.
+
+    # --- model-level test ----------------------------------------------------
+    # Asserts the NIT normalisation actually fired. Error, not warn: if the
+    # truncation silently stopped working, every mart would be built on
+    # fragmented keys and the `unique` test on dim_entidad would still pass.
+    # Range is 7-9, not = 9: six NITs are 7-8 chars (probable cédulas entered
+    # in the entity field) and are left as-is by design.
+    data_tests:
+      - dbt_utils.expression_is_true:
+          arguments:
+            expression: "length(nit_entidad) between 7 and 9"
+
     columns:
 
       - name: id_contrato
@@ -19,10 +31,33 @@ models:
         data_tests:
           - not_null
 
-      - name: nit_entidad
-        description: Entity tax ID. STRING, not numeric - leading zeros matter.
+      # --- entity key --------------------------------------------------------
+      - name: nit_entidad_raw
+        description: >
+          Entity tax ID exactly as published. 503 of 4,888 distinct values carry
+          the modulo-11 check digit (DV) concatenated. Kept for audit only -
+          never join on this column.
         data_tests:
           - not_null
+
+      - name: nit_entidad
+        description: >
+          Canonical 9-digit entity key. DV truncated via substr(raw, 1, 9).
+          488/503 ten-digit values validate against modulo 11, and truncation
+          cannot manufacture a collision - two NITs sharing nine leading digits
+          are the same NIT. Six values are 7-8 chars (probable cédulas entered
+          in the entity field); LPAD was tested and consolidates nothing, so
+          they are left as-is. Join on this column.
+        data_tests:
+          - not_null
+
+      - name: documento_proveedor
+        description: >
+          Supplier ID. Nullable by design: ~15,385 contracts carry a placeholder
+          ('No Definido', all-zero runs, 'N/A' and variants) which is nulled in
+          staging. NOT truncated - length 10 is 97.5% cédulas, so position-based
+          truncation would merge different people. dim_proveedor routes NULLs to
+          an unknown member.
 
       # --- categoricals: warn, not error -------------------------------------
       # Enumerations came from profiling the full dataset. A new value is worth

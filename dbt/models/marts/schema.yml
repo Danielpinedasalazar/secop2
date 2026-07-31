@@ -1,0 +1,45 @@
+version: 2
+
+models:
+  - name: dim_entidad
+    description: >
+      One row per contracting unit — grain is (nit_entidad, nombre_entidad),
+      not one row per NIT. A single NIT can cover many budget-holding units
+      (SENA = 82 regionals under one NIT). unidades_por_nit exposes that.
+    columns:
+
+      - name: entidad_sk
+        description: Surrogate key, md5 hash of nit_entidad|nombre_entidad.
+        data_tests:
+          - unique
+          - not_null
+
+      - name: nit_entidad
+        description: 9-digit normalised entity key. Not unique on its own.
+        data_tests:
+          - not_null
+
+      - name: nombre_entidad
+        description: Contracting unit name, exactly as published.
+        data_tests:
+          - not_null
+  
+  - name: dim_proveedor
+    description: >
+      One row per documento_proveedor, plus one fixed "unknown supplier"
+      row for the 15,385 contracts whose ID was a placeholder ('No Definido',
+      zero-runs, etc.) nulled in staging. Grain settled in section 10B —
+      99.82% of IDs carry exactly one name. ID is never truncated: length-10
+      values are 97.5% cédulas, and truncating would merge different people.
+    columns:
+
+      - name: proveedor_sk
+        description: Surrogate key, md5 hash of documento_proveedor (or a fixed value for the unknown member).
+        data_tests:
+          - unique
+          - not_null
+
+      - name: proveedor_display
+        description: Most-frequent name for this ID. Free text — never join on this.
+        data_tests:
+          - not_null
