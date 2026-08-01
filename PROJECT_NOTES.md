@@ -2457,7 +2457,7 @@ Settled:
 Full record in section 9 under "The NIT normalisation — DONE." Distinct `nit_entidad` went
 4,888 → **4,759**, zero 10-character values remain, row count unchanged, `PASS=16`.
 
-### Step 2 — build the marts in this order
+### Step 2 — build the marts in this order 
 
 Dimensions first, then the fact, then the aggregate.
 

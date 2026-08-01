@@ -4,6 +4,12 @@ config-version: 2
 
 profile: 'secop'
 
+vars:
+  modalidades_directas:
+    - 'Contratación directa'
+    - 'Contratación Directa (con ofertas)'
+  estados_finalizados: ['Cerrado', 'Terminado']
+
 model-paths: ["models"]
 macro-paths: ["macros"]
 test-paths: ["tests"]
@@ -23,13 +29,6 @@ models:
       # thin (casting, trimming, nulling bad dates) so the compute is trivial.
       # If a staging model becomes expensive we promote it to a table then.
       +materialized: table
-
-    intermediate:
-      +schema: secop_staging
-      # Ephemeral = inlined as a CTE into whatever selects from it. No object
-      # in BigQuery at all. Right for logic that exists only to keep marts
-      # readable, wrong for anything queried directly.
-      +materialized: ephemeral
 
     marts:
       +schema: secop_marts

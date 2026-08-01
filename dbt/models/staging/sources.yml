@@ -11,10 +11,11 @@ sources:
     # Fail the pipeline if raw has not been refreshed. This is the check that
     # catches "the extractor silently stopped running" — the failure mode that
     # otherwise shows up as a stale dashboard nobody questions.
-    freshness:
-      warn_after: {count: 26, period: hour}
-      error_after: {count: 48, period: hour}
-    loaded_at_field: extracted_at
+    config:
+      freshness:
+        warn_after: {count: 26, period: hour}
+        error_after: {count: 48, period: hour}
+      loaded_at_field: extracted_at
 
     tables:
       - name: contratos

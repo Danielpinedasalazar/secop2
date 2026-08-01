@@ -36,7 +36,7 @@ con_unidades as (
 final as (
 
     select
-        to_hex(md5(concat(nit_entidad, '|', nombre_entidad))) as entidad_sk,
+        {{ entidad_sk('nit_entidad', 'nombre_entidad') }} as entidad_sk,
         nit_entidad,
         nombre_entidad,
         trim(regexp_replace(nombre_entidad, r'^[\.\s]+|[\*/\.\s]+$', '')) as nombre_entidad_display,

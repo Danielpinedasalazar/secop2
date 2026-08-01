@@ -48,7 +48,7 @@ ranked as (
 real_suppliers as (
 
     select
-        to_hex(md5(documento_proveedor)) as proveedor_sk,
+        {{ proveedor_sk('documento_proveedor') }} as proveedor_sk,
         documento_proveedor,
         tipo_doc_proveedor,
         proveedor_adjudicado    as proveedor_display,
@@ -67,7 +67,7 @@ unknown as (
     -- dim on proveedor_sk would silently drop those contracts, because NULL
     -- never matches anything in a join.
     select
-        to_hex(md5('UNKNOWN_SUPPLIER')) as proveedor_sk,
+        {{ proveedor_sk_desconocido() }} as proveedor_sk,
         cast(null as string)  as documento_proveedor,
         cast(null as string)  as tipo_doc_proveedor,
         'Unknown Supplier'    as proveedor_display,

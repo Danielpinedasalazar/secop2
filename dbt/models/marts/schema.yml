@@ -43,3 +43,99 @@ models:
         description: Most-frequent name for this ID. Free text — never join on this.
         data_tests:
           - not_null
+
+  - name: fct_contratos
+    description: >
+      One row per signed contract (5,457,149). Partitioned monthly on
+      fecha_de_firma, clustered on entidad_sk, modalidad_contratacion,
+      departamento. Full rebuild — incremental was measured at 1.3 GiB per
+      build (~4% of the monthly free tier) and rejected as complexity that
+      the arithmetic does not justify.
+    columns:
+
+      - name: id_contrato
+        description: Natural key of the contract. Degenerate dimension.
+        data_tests:
+          - unique
+          - not_null
+
+      - name: entidad_sk
+        description: FK to dim_entidad.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_entidad')
+                field: entidad_sk
+
+      - name: proveedor_sk
+        description: >
+          FK to dim_proveedor. Nulled placeholder IDs are mapped to the
+          fixed unknown member by the proveedor_sk macro, so this is
+          never null and never orphaned.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_proveedor')
+                field: proveedor_sk
+
+      - name: fecha_de_firma
+        description: Partition column. Never null — staging filters unsigned contracts.
+        data_tests:
+          - not_null
+
+      - name: modalidad_grupo
+        description: >
+          The 16 raw modalidad labels bucketed into 6 analysis groups.
+          Built because the raw column splits direct contracting across two
+          differently-capitalised labels, which silently undercounted the
+          project's headline metric by 70,496 contracts.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['Directa', 'Régimen especial', 'Mínima cuantía',
+                         'Selección abreviada', 'Competitiva abierta',
+                         'No definido', 'Otra']
+              config:
+                severity: warn
+      
+    data_tests:
+      - dbt_utils.expression_is_true:
+          arguments:
+            expression: "valor_pagado <= valor_del_contrato * 1.5"
+          config:
+            severity: warn
+  
+  - name: agg_entidad_modalidad
+    description: >
+      Pre-aggregated at contracting unit × year × modality group, so the
+      dashboard never scans fct_contratos. Serves Q1 (direct-contracting
+      rate) and Q3 (end-of-year rush). Stores counts and sums only —
+      never rates, because rates do not roll up.
+    columns:
+
+      - name: entidad_sk
+        description: FK to dim_entidad.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_entidad')
+                field: entidad_sk
+
+      - name: anio
+        data_tests:
+          - not_null
+
+      - name: modalidad_grupo
+        data_tests:
+          - not_null
+
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - entidad_sk
+              - anio
+              - modalidad_grupo
