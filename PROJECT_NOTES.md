@@ -48,7 +48,7 @@ Docker · Terraform · BigQuery · dbt · Spark · Kafka · Git · SQL basics ·
 ### Tone
 
 Direct and critical. Flag bad practices explicitly, including Claude's own earlier advice when
-it turns out to be wrong (see section 5 — this has now happened seventeen times and the
+it turns out to be wrong (see section 5 — this has now happened twenty-one times and the
 corrections are part of the value). Push back on scope creep. Do not validate a choice just
 because I made it.
 
@@ -80,8 +80,27 @@ the newest or most elegant one when both work.
 ### Where we are right now
 
 **Phase: Terraform COMPLETE. Extractor COMPLETE. Staging COMPLETE and closed.
-dim_entidad COMPLETE (5,598 rows). dim_proveedor COMPLETE (1,201,630 rows).
-Next: `fct_contratos`.**
+Marts COMPLETE — five models, all four dashboard questions served.
+Next: Airflow (explain from scratch), then FastAPI + Next.js.**
+
+Full `dbt build` from clean: **PASS=49, WARN=1, ERROR=0** (6 models + 44 data tests),
+**88.20 s**, ~8.0 GiB scanned. The single warning is the intentional 414-row overpayment
+test on `fct_contratos`.
+
+| Model | Rows | Build bytes | Serves |
+|---|---|---|---|
+| `stg_contratos` | 5,457,149 | 4.8 GiB | — |
+| `dim_entidad` | 5,598 | 659.8 MiB | joins |
+| `dim_proveedor` | 1,201,630 | 315.2 MiB | joins |
+| `fct_contratos` | 5,457,149 | 1.3 GiB | **Q2** (live drill-down) |
+| `agg_entidad_modalidad` | 55,400 | 536.4 MiB | **Q1, Q3** |
+| `agg_entidad_ejecucion` | **3,490** | 400.7 MiB | **Q4** |
+ 
+Add to the "Settled in section 10D" list:
+ 
+- **Q4 has its own aggregate at entity grain** — `agg_entidad_ejecucion`. It cannot share
+  `agg_entidad_modalidad` because it needs `valor_pagado` and a **median**, and medians do
+  not roll up. See section 10E.
 
 Live in GCP: state backend, data lake bucket, 4 BigQuery datasets, 3 service accounts with
 least-privilege IAM, Artifact Registry, Secret Manager container with the Socrata token loaded.
@@ -94,10 +113,20 @@ reconciled against the API with **zero drift**. See section 8.
 entity key normalised to 9 digits. `dbt build` from a clean state: **PASS=16, WARN=0, ERROR=0**
 (1 model + 15 data tests), 4.8 GiB scanned, 25.15 s wall. See section 9.
 
-**Section 10 is new and is the most important thing to read before writing any mart SQL.**
-It contains eight profiling queries run specifically to de-risk the marts. Two of them changed
-decisions that were already written down as recommendations in this file, and one of them
-invalidated Q4 as originally specified.
+**Read section 10D before touching anything downstream of the marts.** It records how the
+fact table and the aggregate were built, and it corrects a headline statistic that was wrong
+in this file from the start — direct contracting is **78.3%**, not the 76.2% previously
+published here.
+
+Settled in section 10D, do not relitigate:
+
+- **Surrogate key logic lives in macros**, not inline SQL — `macros/surrogate_keys.sql`.
+- **`fct_contratos` is a full rebuild.** Incremental measured at 1.3 GiB (~4% of the monthly
+  free tier at daily cadence) and rejected.
+- **Direct contracting is split across two source labels.** `modalidad_grupo` buckets the 16
+  raw labels into 7 groups.
+- **One aggregate cannot serve all four questions.** Q2 stays live against the fact table; Q4
+  needs its own aggregate because medians do not roll up.
 
 Settled in sections 10 and 10B, do not relitigate:
 
@@ -118,9 +147,7 @@ made before running: the NIT truncation (4,888 → 4,759 distinct keys, exactly 
 merges), the supplier sentinel nulling (15,385 rows), and everything from the original build.
 `dbt build` is green at **PASS=16**.
 
-Immediate order of work: (1) `dim_entidad`, (2) `dim_proveedor`, (3) `fct_contratos`,
-(4) `agg_entidad_modalidad`.
-After that: Airflow (**explain from scratch**), then FastAPI + Next.js.
+Next: Airflow (**explain from scratch**), then FastAPI + Next.js.
 
 ---
 
@@ -733,6 +760,18 @@ tested rather than assumed.
 | Listed `tipo_doc_proveedor` in the staging model but never proposed profiling it | **It was the column that answered the whole question.** I wrote four supplier queries, then two more, and only afterwards noticed staging already extracted a field that labels every ID as *Cédula* / *NIT* / *Pasaporte*. Six queries of inference where one join would have done. **Profile the columns you already have before designing experiments to infer what they say** |
 | Wrote that "a natural person's cédula plus a DV is written `87069499-5`", implying the hyphen belongs to the cédula | **Wrong, and Daniel caught it.** A *cédula* is digits only and never carries a hyphen. The hyphenated form is the person's **NIT**, which is cédula + check digit. The practical handling is identical — take the part before the hyphen — but the stated reason was wrong, and a correct action for a wrong reason does not survive the next edge case |
 
+| Guessed a staging column name instead of reading the schema — wrote `modalidad_de_contratacion` | The column is `modalidad_contratacion`. Caught by a dry run. Cheap here, but the same class of error on a *value* rather than a *name* compiles fine and returns silently wrong results |
+| Dry-ran a 12-column sketch to size `fct_contratos` and quoted 1.06 GiB | The model as built reads 18 columns and scans **1.3 GiB**. The decision did not change but the README figure would have been wrong. **Dry-run the query you are actually going to build** |
+| Predicted `agg_entidad_modalidad` at ~200,000 rows | **~55,400** — 4× over. Estimated from 5,598 entities × 11 years × 7 groups with a sparsity haircut. Real dimension combinations are far sparser than the cross-product: most entities exist for a few years and use two or three modalities |
+| Predicted the Q1 aggregate query would scan under 1.5 MB | **3.94 MB.** The table is unpartitioned, so the `WHERE` prunes nothing — BigQuery reads every row of the selected columns and filters afterwards. Confirmed by `totalBytesProcessedAccuracy: PRECISE` |
+| Predicted `agg_entidad_ejecucion` would cover 4,000–5,000 entities | **3,490.** More units than expected have no finished, in-scope contract since 2022. The number matters because it is the published scope of Q4, not an internal detail |
+| Predicted "a few hundred" entities with zero payment coverage, then called 825 "one in four contracting units" as the Q4 headline | **Overstated.** 587 of the 825 have fewer than 10 finished contracts. Reading a headline number without checking its denominator — one message after writing a document section about that exact failure. The defensible claim is the 116 units with 50+ contracts and zero coverage |
+| Predicted mean coverage per entity ~0.65 | **0.557.** The 0.65 instinct came from the per-*contract* rate, which is 0.678. Two different averages of the same underlying data, differing by 12 points, because entity size is not uniform |
+| Said the Q4 model would add 5 tests | **6.** The YAML defines six and I counted five. `dbt build` prints the test count on every run — a number I could have read instead of estimated |
+
+Most of these are predictions made where a measurement was available. Every one was caught by
+a check written before the number came back, which is the part worth showing an interviewer.
+
 **The lesson across all of them:** verify against the actual system rather than trusting what
 *should* be true — and be as suspicious of a result that confirms your expectation as one that
 contradicts it. Four of the corrections above (the `names > nits` inference, the premature
@@ -794,7 +833,10 @@ exist reads as junior.
     names, foreign tax IDs (Brazilian CNPJ, US EIN) or free text. Parsing them reliably would
     need per-format rules and identity resolution; out of scope for v1. They remain distinct
     keys and appear as tiny one-contract suppliers.
-16. **2,166 supplier IDs (1.2% of contracts) carry more than one spelling of the name.** Mostly
+16. **`fct_contratos` holds 132 monthly partitions across a 134-month span.** August and
+    October 2015 contain no signed contracts, consistent with SECOP II's phased and initially
+    voluntary rollout. Not a gap in extraction.
+17. **2,166 supplier IDs (1.2% of contracts) carry more than one spelling of the name.** Mostly
     insurers appearing alone and inside *uniones temporales*. `dim_proveedor` keeps one display
     name per ID and exposes `nombres_por_documento` so the variance is visible.
 
@@ -2429,14 +2471,628 @@ organisation" — needed opposite treatment on almost every decision, and
 the only way to know which treatment was right was to profile each one
 separately instead of copying the first recipe onto the second.
 
-## 11. Next steps for dbt — read this first if you are the next chat
+## 10D. Building `fct_contratos` and `agg_entidad_modalidad`
+
+*The fact table and the aggregate, built after both dimensions. The most valuable thing this
+round produced was not a model — it was the discovery that the project's headline statistic
+had been wrong in this document from the start.*
+
+### The refactor that came first — surrogate keys move into macros
+
+`dim_entidad` and `dim_proveedor` each contained their key formula written inline. The fact
+table needs the **identical** expression: one character of drift and the join matches nothing,
+producing 5.4M orphan rows.
+
+Two copies of a rule that must never disagree is a defect waiting for a schedule. Fixed with
+`macros/surrogate_keys.sql`:
+
+```sql
+{% macro entidad_sk(nit, nombre) %}
+    to_hex(md5(concat({{ nit }}, '|', {{ nombre }})))
+{% endmacro %}
+
+
+{% macro proveedor_sk_desconocido() %}
+    to_hex(md5('UNKNOWN_SUPPLIER'))
+{% endmacro %}
+
+
+{% macro proveedor_sk(documento) %}
+    coalesce(
+        to_hex(md5({{ documento }})),
+        {{ proveedor_sk_desconocido() }}
+    )
+{% endmacro %}
+```
+
+Three things worth keeping about this:
+
+- **`proveedor_sk` calls `proveedor_sk_desconocido`** rather than repeating the string. The
+  literal `'UNKNOWN_SUPPLIER'` now appears exactly once in the entire project.
+- **The `coalesce` is the unknown-member mechanism.** `md5(NULL)` returns `NULL` in BigQuery,
+  so any contract whose placeholder ID was nulled in staging falls through to the fixed hash
+  and lands on the unknown dimension row. In `dim_proveedor` the `coalesce` never fires — that
+  CTE already excludes nulls. It does all its work in the fact.
+- **dbt loads every `.sql` under `macros/` automatically.** No registration. The filename is
+  organisational only.
+
+Both dimensions were rebuilt through the macros and returned **identical row counts**
+(5,598 and 1,201,630). That equality is the whole verification: it proves the macro generates
+byte-identical SQL to what it replaced, checked *before* 5.4M fact rows were keyed off it.
+
+### `fct_contratos` — configuration and the reasoning
+
+```sql
+{{ config(
+    materialized = 'table',
+    partition_by = {
+        'field': 'fecha_de_firma',
+        'data_type': 'date',
+        'granularity': 'month'
+    },
+    cluster_by = ['entidad_sk', 'modalidad_contratacion', 'departamento']
+) }}
+```
+
+**Clustering changed from what section 11 originally specified.** That table said
+`departamento, tipo_de_contrato, nombre_entidad`, which was copied from the staging config and
+written before `entidad_sk` existed. Clustering on a 60-character entity name when an 8-byte
+hash identifies the same thing is waste.
+
+BigQuery clustering is **prefix-ordered** — the first column prunes hardest. `entidad_sk` leads
+because the fact table's live queries are single-entity drill-downs (Q2). The league-table
+queries hit the aggregate instead. **The trade-off:** if that assumption inverts, reordering
+requires a full rebuild.
+
+**Materialisation: full rebuild, measured not assumed.**
+
+| Query | Bytes |
+|---|---|
+| Fact table full rebuild | **1.3 GiB** |
+| × ~30 daily runs | ~39 GiB/month |
+| Against the 1 TB monthly free tier | **~4%** |
+
+`insert_overwrite` would save a fraction of that and introduce the partial-partition
+replacement risk documented in section 9. Rejected on arithmetic.
+
+*README line:* "Incremental materialisation on the fact table was measured, not assumed — a
+full rebuild scans 1.3 GiB, roughly 4% of the monthly free tier at daily cadence. The
+complexity was rejected because the arithmetic did not justify it."
+
+### What the fact carries, and what it deliberately does not
+
+| Included | Why |
+|---|---|
+| `id_contrato` | Degenerate dimension — a natural key with nothing else to say about it |
+| `entidad_sk`, `proveedor_sk` | FKs, built through the macros |
+| `fecha_de_firma`, `fecha_inicio`, `fecha_fin` | Dates |
+| `valor_del_contrato`, `valor_pagado` | The only columns that belong inside `SUM()` |
+| `modalidad_contratacion`, `tipo_de_contrato`, `estado_contrato`, `origen_recursos`, `destino_gasto`, `es_pyme` | Contract-level attributes — they describe the contract, not the entity or supplier |
+| `departamento` | **Deliberate denormalisation.** Also lives in `dim_entidad`. Duplicated purely so it can be a clustering column without a join |
+| `es_contratacion_directa`, `es_finalizado`, `modalidad_grupo` | Locked business definitions |
+| `ingestion_date`, `extracted_at` | Lineage |
+
+| Excluded | Why |
+|---|---|
+| `objeto_del_contrato` | Free text, the widest column in the dataset. Every query touching the fact would pay for it |
+| `url_proceso`, `valor_facturado`, `saldo_cdp` | Not used by any of Q1–Q4 |
+| All entity and supplier attributes | They live in the dimensions |
+| **Any ratio** | See below |
+
+**`es_pyme` moved from the dimension to the fact.** Section 11 originally listed it as a
+`dim_proveedor` column. It is published per contract and was never verified constant per
+supplier — the exact trap section 10 identified for `departamento` on the entity side. An
+unverified varying attribute in a dimension is a silent lie; in the fact it is simply a
+property of the contract.
+
+**No stored ratio, deliberately.** `valor_pagado / valor_del_contrato` is not in the table.
+**Ratios are not additive** — you cannot `SUM()` or `AVG()` them across rows and get a correct
+answer. Fact tables store the numerator and the denominator; the ratio is computed at the
+moment of aggregation, over the right group. Storing it invites an `AVG()` that produces a
+plausible wrong number.
+
+**Why the boolean flags are stored but derived date parts are not.** `EXTRACT(YEAR FROM ...)`
+has no definitional ambiguity — nobody can typo it into a different meaning, and computing it
+at query time costs no scanned bytes. `modalidad_contratacion = 'Contratación directa'` is a
+different animal: an accented Spanish string compared in the aggregate, the API and any ad-hoc
+query. Store the flag to **lock the definition**, not to save compute.
+
+### The finding: direct contracting was split across two labels
+
+The definition was pulled into `dbt_project.yml` as a var so it would exist in one place:
+
+```yaml
+vars:
+  modalidades_directas:
+    - 'Contratación directa'
+    - 'Contratación Directa (con ofertas)'
+  estados_finalizados: ['Cerrado', 'Terminado']
+```
+
+The second entry is why this section matters. Grouping the raw column produced sixteen labels:
+
+| modalidad_contratacion | contratos |
+|---|---|
+| Contratación directa | 4,199,727 |
+| Contratación régimen especial | 704,628 |
+| Mínima cuantía | 297,530 |
+| **Contratación Directa (con ofertas)** | **70,496** |
+| Selección Abreviada de Menor Cuantía | 54,975 |
+| Selección abreviada subasta inversa | 46,233 |
+| Contratación régimen especial (con ofertas) | 41,992 |
+| Concurso de méritos abierto | 15,014 |
+| Licitación pública | 14,028 |
+| Licitación pública Obra Publica | 8,272 |
+| No Definido | 1,385 |
+| Seleccion Abreviada Menor Cuantia Sin Manifestacion Interes | 1,186 |
+| Licitación Pública Acuerdo Marco de Precios | 1,180 |
+| Enajenación de bienes con sobre cerrado | 272 |
+| Enajenación de bienes con subasta | 222 |
+| Concurso de méritos con precalificación | 9 |
+
+Rows 1 and 4 are both direct contracting, differing by capitalisation and a parenthetical.
+Rows 9, 10 and 13 are all *licitación pública*. Row 12 is *selección abreviada* with the
+accents stripped.
+
+**The var did not prevent this.** A var protects against typing the same string inconsistently
+across files. It offers nothing against not knowing how many strings there are. **The only
+thing that finds a split category is grouping the raw column and reading all of it** — which
+is the same lesson as section 10, arriving from a new direction.
+
+### `modalidad_grupo` — sixteen labels into seven buckets
+
+A `CASE` in the fact assigns every contract to a group. `Enajenación de bienes` (494 rows) is
+routed to `Otra` on purpose: it is asset *disposal*, not procurement, and too small to justify
+its own bucket.
+
+| modalidad_grupo | contratos | share |
+|---|---|---|
+| **Directa** | **4,270,223** | **78.3%** |
+| Régimen especial | 746,620 | 13.7% |
+| Mínima cuantía | 297,530 | 5.5% |
+| Selección abreviada | 102,394 | 1.9% |
+| Competitiva abierta | 38,503 | 0.71% |
+| No definido | 1,385 | 0.03% |
+| Otra | 494 | 0.01% |
+| **Total** | **5,457,149** | |
+
+**`modalidad_contratacion` is kept in the model alongside the group.** Never delete the column
+a derived column was built from — the raw label is what lets a reviewer audit the grouping.
+
+**The verification that made this trustworthy:** a query returning `COUNT(*)` and
+`COUNTIF(es_contratacion_directa)` per group. Every non-`Directa` group returned **0** directs,
+and `Directa` returned its own full count. Two independently written pieces of logic — a
+boolean `IN` and a `CASE` — partitioning the data identically is real evidence; if either were
+wrong it would surface immediately.
+
+### Fact table tests — 8, all wired
+
+| Test | Column / scope | Severity |
+|---|---|---|
+| `unique`, `not_null` | `id_contrato` | error |
+| `not_null` + `relationships` → `dim_entidad` | `entidad_sk` | error |
+| `not_null` + `relationships` → `dim_proveedor` | `proveedor_sk` | error |
+| `not_null` | `fecha_de_firma` | error |
+| `accepted_values` (7 groups) | `modalidad_grupo` | **warn** |
+| `dbt_utils.expression_is_true` `valor_pagado <= valor_del_contrato * 1.5` | model-level | **warn** |
+| `assert_fct_reconciles_to_staging` | singular | error |
+
+**The overpayment test must be `warn`** — 414 rows are known to break it, and they are real
+overpayments in the source. An `error` means a build that fails forever on a condition already
+understood, which trains you to ignore your own pipeline.
+
+**A subtlety worth knowing:** `valor_del_contrato` is `NULL` for the 40,858 zero-value
+contracts. `dbt_utils.expression_is_true` compiles to `where not (expression)`, and
+`not NULL` is `NULL`, which is not returned. **Those 40,858 rows silently pass without being
+checked.** Acceptable, since they are tracked separately — but "the test passed" and "the test
+examined every row" are different statements.
+
+**`accepted_values` on `modalidad_grupo` is load-bearing, not decorative.** If the publisher
+adds `Contratación Directa (nueva modalidad)` next year, the `CASE` routes it to `Otra` and
+this test is the only thing that will say so.
+
+### Partition verification — 132, not 134
+
+The console's *Storage info* panel showed `Number of partitions: 0` alongside `0 B` for every
+physical byte metric. That panel is computed asynchronously and lags table creation by up to
+~90 minutes. **Ask the metadata instead:**
+
+```sql
+SELECT COUNT(*) particiones, MIN(partition_id) desde, MAX(partition_id) hasta
+FROM `secop2-project.secop_marts.INFORMATION_SCHEMA.PARTITIONS`
+WHERE table_name = 'fct_contratos';
+```
+
+→ **132 partitions, `201506` → `202607`.** June 2015 to July 2026 inclusive is 134 months, so
+two are missing. Found with a left anti-join against a generated date array:
+
+```sql
+WITH meses AS (
+  SELECT mes FROM UNNEST(GENERATE_DATE_ARRAY('2015-06-01','2026-07-01', INTERVAL 1 MONTH)) mes
+)
+SELECT FORMAT_DATE('%Y-%m', m.mes) AS mes_vacio
+FROM meses m
+LEFT JOIN `secop2-project.secop_marts.fct_contratos` f
+  ON DATE_TRUNC(f.fecha_de_firma, MONTH) = m.mes
+WHERE f.id_contrato IS NULL
+GROUP BY 1 ORDER BY 1;
+```
+
+→ **`2015-08` and `2015-10`.** Benign: SECOP II went live mid-2015 and adoption was voluntary
+and phased. Two blank months in the first five, none afterwards, is an adoption curve.
+
+You cannot `GROUP BY` something that is not there, so gap-finding always requires manufacturing
+the complete list first and subtracting. **Limitation to state:** *"The fact table holds 132
+monthly partitions across a 134-month span; August and October 2015 contain no signed
+contracts, consistent with SECOP II's phased rollout."*
+
+### Partition pruning, measured
+
+| Query | Bytes | |
+|---|---|---|
+| `SUM(valor_del_contrato)`, whole table | 86.7 MB | baseline |
+| Same, `WHERE fecha_de_firma` in 2024 | **22.7 MB** | **3.8× less** |
+| Same + `AND entidad_sk = (subquery)` | 55.2 MB | *higher* |
+
+The third row looks like clustering made things worse. It did not. **Dry-run bytes =
+(columns read) × (partitions read).** Query 3 reads the same 2024 partitions but adds a second
+column, `entidad_sk`, a 32-character hex string much wider than a `NUMERIC`. 22.7 MB of values
+plus ~32 MB of keys ≈ 55 MB. The arithmetic closes.
+
+**Clustering prunes at runtime, after the query starts. A dry run plans without executing, so
+clustering can never appear in these numbers.** This regularly leads people to conclude
+clustering is broken; it is invisible to the tool they are measuring with, which is a different
+thing.
+
+---
+
+### `agg_entidad_modalidad` — and why one aggregate cannot serve four questions
+
+Section 11 originally specified a single aggregate for all of Q1–Q4. **That is not physically
+possible:**
+
+| Question | Where it must live | Why |
+|---|---|---|
+| Q1 direct-contracting rate | `agg_entidad_modalidad` | Entity × year × modality is exactly its grain |
+| Q3 end-of-year rush | `agg_entidad_modalidad` | Carried as two extra measures, not extra grain |
+| Q2 supplier concentration | **live against `fct_contratos`** | Needs supplier grain. 5,598 entities × 1.2M suppliers is larger than the fact table itself. It is a single-entity drill-down — precisely what clustering on `entidad_sk` was built for |
+| Q4 execution rate | **its own aggregate, later** | Needs a **median**, and medians do not roll up. The median of 2023 and the median of 2024 cannot be combined into the median of both. It must be computed at the exact grain it is published at |
+
+That last row is the transferable one: **any non-additive measure has to be aggregated at
+publication grain or not at all.** Counts and sums roll up; medians, percentiles and distinct
+counts do not.
+
+### The model
+
+```sql
+{{ config(materialized='table') }}
+```
+
+No partitioning, no clustering — ~55,400 rows. Same reasoning as `dim_entidad`: pruning
+machinery on a table this small is pure overhead.
+
+Grain: **entity × year × modality group**, enforced by
+`dbt_utils.unique_combination_of_columns`.
+
+Measures stored:
+
+| Column | Purpose |
+|---|---|
+| `contratos`, `valor_total` | Q1 numerators |
+| `contratos_sin_valor` | **The denominator made visible.** `SUM()` skips NULLs silently, and 40,858 contracts have a nulled zero value. Without this you cannot distinguish a small total from an unreported one |
+| `contratos_nov_dic`, `valor_nov_dic` | Q3, as two measures rather than adding month to the grain — which would multiply rows ~12× to answer a question about two months |
+| `proveedores` | Entity size, context for Q2. Concentration without size is meaningless |
+| `contratos_anio`, `valor_anio` | Entity-year totals, via window function |
+
+**No rate columns**, for the same reason the fact stores none.
+
+### The window function, and why it is the right tool here
+
+```sql
+sum(contratos) over (partition by entidad_sk, anio) as contratos_anio
+```
+
+`GROUP BY` **collapses** rows. `OVER (PARTITION BY ...)` **keeps** every row and attaches a
+number to it: *for this row, look at every row sharing my entity and my year, sum their
+`contratos`, write the answer beside me.*
+
+So the SENA's 2024 `Directa` row carries both its own count and its entity-year total. Q1 then
+becomes one division on one row:
+
+```sql
+SELECT entidad_sk, contratos / contratos_anio AS tasa_directa
+FROM `secop2-project.secop_marts.agg_entidad_modalidad`
+WHERE modalidad_grupo = 'Directa' AND anio = 2024
+```
+
+No self-join, no correlated subquery. **And the denominator survives the `WHERE`** — it was
+computed before the filter applied, so filtering to one row leaves it correct. A `GROUP BY`
+approach would have needed a second pass over the same data.
+
+### Two BigQuery behaviours that are commonly misremembered
+
+- **`COUNT(DISTINCT)` in standard SQL is exact.** The belief that it approximates is a legacy
+  SQL memory. The approximate version has to be requested by name: `APPROX_COUNT_DISTINCT`.
+- **`SUM()` skips NULLs** rather than returning NULL. Convenient, and exactly why
+  `contratos_sin_valor` exists — otherwise 40,858 contracts vanish from the arithmetic without
+  leaving a trace.
+
+### The cost result — what the model exists to earn
+
+| Query | Bytes | Accuracy |
+|---|---|---|
+| Q1 against `fct_contratos` | ~86.7 MB | UPPER_BOUND |
+| Q1 against `agg_entidad_modalidad` | **3.94 MB** | **PRECISE** |
+
+**~21× reduction on every dashboard page load.**
+
+Note `PRECISE` rather than `UPPER_BOUND`: on an unpartitioned table BigQuery knows exactly what
+it will read before running. The uncertainty in the fact table's estimates was unresolved
+partition pruning.
+
+Also note the `WHERE` clause in that query prunes **nothing** — the table is unpartitioned, so
+BigQuery reads all 55,400 rows of the selected columns and filters afterwards. It costs nothing
+and saves nothing. The savings come entirely from the table being 55,400 rows instead of
+5.46 million.
+
+*README line:* "Q1's direct-contracting rate scans 3.9 MB against the pre-aggregated table
+versus 87 MB against the fact table — a 21× reduction on every dashboard page load, verified by
+dry run."
+
+### The reconciliation test
+
+`tests/assert_agg_reconciles_to_fct.sql` compares **both** row counts and total value between
+fact and aggregate. Checking both matters: a filter that drops rows shows up in the count, but
+a `CASE` with a missing branch can preserve the count while nulling values. One check catches
+one failure mode.
+
+Passed on first run — every contract and every peso accounted for.
+
+### Two YAML failures worth recording, because both were silent
+
+Twice during this round a test **disappeared** from the run without any error.
+
+1. Restructuring `schema.yml` dropped the model-level `data_tests:` block from
+   `fct_contratos`. The build went from `WARN=1` to `WARN=0` and looked like an improvement.
+   It was not — the 414 rows were still there, we had just stopped looking at them.
+2. A **duplicate `data_tests:` key** inside the `agg_entidad_modalidad` block. YAML does not
+   merge duplicate keys; **the last one silently wins.** The grain test was discarded before
+   dbt parsed it, and the overpayment test ran against a table with no `valor_pagado` column.
+
+**SQL errors are loud — BigQuery refuses to run. YAML errors are quiet.** A duplicate key
+overwrites and dbt cheerfully builds a project with fewer tests than were written.
+
+**The habit that catches it:** `dbt build` prints `Found N models, M data tests` on every run.
+Add two tests, that number must rise by exactly two. It is a free checksum on your own config,
+printed at the top of every run, and it is the only thing that reliably catches a vanished
+test.
+
+Indentation is the other half: a test under `columns:` runs against one column; a test at model
+level (same indent as `columns:`) runs against the table and can reference several columns —
+which the overpayment test must, since it compares two.
+
+### Final state of the marts
+
+```
+stg_contratos  5,457,149
+   ├── dim_entidad             5,598
+   ├── dim_proveedor       1,201,630
+   ├── fct_contratos       5,457,149   (132 monthly partitions)
+   └── agg_entidad_modalidad  ~55,400
+```
+
+`dbt build` from clean: **PASS=42, WARN=1, ERROR=0** — 5 models, 38 data tests, 56.58 s,
+~7.6 GiB. Referential integrity tested in both directions; two reconciliation tests proving no
+rows and no pesos were lost at either boundary.
+
+### Still open
+
+- **`dim_proveedor`'s unknown member hardcodes `nombres_por_documento = 0`.** The true value is
+  **13,693** — the count of distinct supplier names hiding behind `No Definido`. Zero is an
+  invented number. Fold the fix in on the next rebuild of that model.
+- **`agg_entidad_modalidad`'s exact row count has not been recorded** — dbt reports the rounded
+  `55.4k`. Run `SELECT COUNT(*)` and write the exact figure into this section before the README
+  screenshots.
+- **Q4's aggregate is not built.** Needs its own model at entity grain, scoped to
+  `estado_contrato IN ('Cerrado','Terminado')`, `fecha_de_firma >= '2022-01-01'`,
+  `tipo_de_contrato <> 'Comodato'`, `valor_del_contrato > 0`, publishing coverage and median
+  execution rate together with `n`. **Three tests belong to it and are not yet written:**
+  `accepted_range` 0–1.5 on the execution rate (error), a singular test excluding the 713
+  pre-signature-status rows (error), and a singular test asserting the coverage denominator is
+  non-zero (error) — a coverage metric computed over zero rows must fail loudly rather than
+  render as 0%.
+
+---
+
+## 10E. `agg_entidad_ejecucion` — the Q4 mart, and why it could not be folded into the other one
+ 
+*Built after `agg_entidad_modalidad`, and only after a reader noticed the handoff document
+claimed the marts were finished while listing this model as missing.*
+ 
+### Why Q4 needs a second aggregate
+ 
+The obvious move is to serve all four questions from `agg_entidad_modalidad`. It cannot be
+done, and the reason is visible in that model's own SQL: **it never selects `valor_pagado`.**
+Q4 is entirely about `valor_pagado`, so the column would have to be added — and adding it is
+not enough.
+ 
+| | `agg_entidad_modalidad` | `agg_entidad_ejecucion` |
+|---|---|---|
+| Grain | entity × year × modality group | **entity only** |
+| Measures | counts and sums of `valor_del_contrato` | coverage count + **median** of `valor_pagado / valor_del_contrato` |
+| Scope | everything | finished · 2022+ · no *Comodato* · `valor_del_contrato > 0` |
+| Serves | Q1, Q3 | Q4 |
+ 
+**The blocker is the median.** A median stored per (entity, year, modality) cannot be combined
+into a median per entity — you cannot average medians, and you cannot sum them. Non-additive
+measures have to be computed at exactly the grain they are published at. Counts and sums roll
+up; medians, percentiles and distinct counts do not.
+ 
+The scope filters are the second blocker. Q4's universe is a strict subset of the fact table
+and every filter is a decision recorded in section 10:
+ 
+| Filter | Why |
+|---|---|
+| `es_finalizado` | An in-progress contract legitimately shows low payment |
+| `fecha_de_firma >= '2022-01-01'` | Before 2022, payment-reporting coverage is under ~62% and falling |
+| `tipo_de_contrato != 'Comodato'` | A gratuitous asset loan has no payment by definition; 99.9% zero is correct data, not a gap |
+| `valor_del_contrato > 0` | It is the denominator |
+ 
+### The model
+ 
+Two measures, no rates:
+ 
+```sql
+count(*)                          as contratos_finalizados,   -- the denominator
+countif(valor_pagado > 0)         as contratos_con_pago,      -- metric 1 numerator
+ 
+approx_quantiles(
+    case when valor_pagado > 0
+         then valor_pagado / valor_del_contrato
+    end, 100
+)[offset(50)]                     as ejecucion_mediana        -- metric 2
+```
+ 
+**The `CASE` is what restricts metric 2 to the reporting subset.** Contracts with no payment
+recorded become `NULL`, and `APPROX_QUANTILES` ignores `NULL`s. Without it, the median would
+be computed over a population that is 44% zeros and would measure paperwork, not execution —
+the exact failure Q4 was respecified to avoid.
+ 
+**No rate columns**, same rule as everywhere else. This one has a second benefit: the API
+must touch both `contratos_con_pago` and `contratos_finalizados` to compute anything, which
+makes it structurally awkward to publish metric 2 without metric 1.
+ 
+**`valor_del_contrato > 0` rather than `is not null`.** Staging already nulled those 40,858
+zeros, and `NULL > 0` evaluates to `NULL`, so both forms exclude the same rows. `> 0` is
+written because it states the *intent* — "I need a usable denominator" — instead of the
+mechanism.
+ 
+**`APPROX_QUANTILES`, not `PERCENTILE_CONT`.** BigQuery's exact median is **analytic-only**:
+it requires an `OVER()` clause and cannot be used with `GROUP BY`. Getting an exact per-entity
+median would mean computing it as a window and then deduplicating to one row per entity.
+`APPROX_QUANTILES` is an ordinary aggregate and drops straight in. **The trade-off:** with 100
+buckets the error is bounded around 1%, and for entities with few contracts it is effectively
+exact. On a metric whose own limitation says genuine execution and clerical close-out are not
+separable at row level, 1% quantile error is not the weak link — but it belongs in the README
+rather than being passed off as exact.
+ 
+### Tests — 6
+ 
+| Test | Column | Severity |
+|---|---|---|
+| `unique`, `not_null`, `relationships` → `dim_entidad` | `entidad_sk` | error |
+| `not_null`, `dbt_utils.accepted_range` min 1 | `contratos_finalizados` | error |
+| `dbt_utils.accepted_range` 0–1.5 | `ejecucion_mediana` | error |
+ 
+**`ejecucion_mediana` deliberately has no `not_null`.** An entity that closed contracts and
+recorded zero payments on all of them has no median, and `NULL` is the correct answer — 825
+entities are in that position. A `not_null` test would fail on exactly the entities Q4 exists
+to expose. `accepted_range` skips `NULL`s, so every row that does have a value is still
+checked.
+ 
+### Verified numbers, and the reconciliation
+ 
+| | value |
+|---|---|
+| Entities in scope | **3,490** of 5,598 (62.3%) |
+| Finished contracts in scope | **1,751,204** |
+| Entities with no median (zero coverage) | **825** (23.6%) |
+| Mean coverage per entity | **0.557** |
+| Coverage per contract | **0.678** |
+| Build | 3.5k rows, 400.7 MiB, 5.13 s |
+ 
+The contract count reconciles exactly against numbers measured in section 10, before this
+model existed:
+ 
+````
+1,758,342   finished contracts signed 2022+        (section 10, Q-I)
+−   1,533   Comodato                                (section 10, Q-J)
+=  1,756,809
+−   5,605   zero-value contracts (nulled denominator)
+=  1,751,204  ✓
+````
+ 
+Every excluded contract is accounted for by a filter chosen on purpose. That is the check
+that proves the scope clause did what it was written to do, rather than something else that
+happened to land nearby.
+ 
+### Three findings, and one correction to a finding
+ 
+**Finding 1 — Q4 can only speak for 62% of contracting units.** 3,490 of 5,598. The other
+2,108 have no finished, non-*Comodato*, non-zero-value contract signed since 2022 — dormant
+units, units whose contracts are all still running, units that predate the scope. Not a
+defect, but **it has to be stated on the dashboard**, or a page saying "5,598 contracting
+units" elsewhere invites the obvious question.
+ 
+**Finding 2 — coverage rises steeply with entity size.** This is the confound the whole
+question turns on:
+ 
+| size | units | zero coverage | mean coverage |
+|---|---|---|---|
+| 1–9 finished contracts | 1,103 | **587 (53%)** | 0.375 |
+| 10–49 | 581 | 122 (21%) | 0.512 |
+| **50+** | **1,806** | **116 (6%)** | **0.683** |
+ 
+825 = 587 + 122 + 116 ✓. Monotonic: 0.375 → 0.512 → 0.683.
+ 
+**Finding 3 — the two averages disagree, and both are correct.** 0.557 per entity against
+0.678 per contract. `AVG(coverage)` weights a unit with 12 contracts the same as one with
+12,000; large entities report better and dominate the contract count. **Publish both:**
+*"68% of finished contracts record a payment, but only 56% of contracting units do — coverage
+rises steeply with entity size."* Either number alone tells a misleading story.
+ 
+Note also that the 50+ bucket's 0.683 is almost identical to the per-contract 0.678. Those are
+nearly the same measurement, not two independent pieces of evidence, because large entities
+supply most of the contracts.
+ 
+**The correction.** On first seeing 825, the immediate reading was *"one in four Colombian
+contracting units closed contracts without recording what they paid"* — written as the Q4
+headline before the size breakdown was run. It is overstated: **587 of the 825 have fewer than
+10 finished contracts**, where a zero is one clerk rather than a pattern.
+ 
+The defensible version is narrower and much harder to argue with: **116 contracting units
+closed 50 or more contracts since 2022 without recording a single payment.**
+ 
+This error is worth keeping because of when it happened. It is reading a headline number
+without checking its denominator — the exact failure mode section 10 was written to document —
+committed one message after writing about it.
+ 
+### Publication decisions this settles
+ 
+| Decision | Reasoning |
+|---|---|
+| **`min_contracts = 50` on the Q4 ranking endpoint**, defaulted server-side | Same threshold section 10 used for the entity stddev calculation, so one consistent definition of "enough contracts to say anything" applies across the project |
+| **The threshold lives in the API, not the model** | It is a publication decision, not a fact about the data. The aggregate carries `contratos_finalizados` and lets the API filter — same rule as not storing rates |
+| **Headline is the 116, not the 825** | Specific, checkable, and survives the size objection |
+| **Both averages published together, always** | Neither is wrong; showing one alone is |
+| **Scope stated on the page** | Q4 covers 3,490 of 5,598 units |
+ 
+### Still open
+ 
+Nothing in the dbt layer. All four dashboard questions have a model behind them.
+ 
+Carried forward from 10D, still true and still small:
+ 
+- `dim_proveedor`'s unknown member hardcodes `nombres_por_documento = 0`; the true value is
+  **13,693**. Fix on the next rebuild of that model.
+- `agg_entidad_modalidad.sql`'s header comment says `~200k rows`; it is **55,400**.
+
+## 11. dbt work log — staging and marts, both complete
 
 ### Where the layer stands
 
-`stg_contratos` is built, tested, reconciled, and the NIT normalisation is in.
-`dbt build` is green from clean: **PASS=16, WARN=0, ERROR=0**. **Staging is closed — nothing in
-it is outstanding.** The next work is entirely in `models/marts/`, and the only thing blocking it
-is step 0 below.
+**The dbt layer is complete.** Staging plus five marts, `dbt build` green from clean at
+**PASS=49, WARN=1** (6 models + 44 data tests). All four dashboard questions are served.
+
+**Authoritative status lives in section 10D and 10E under "Still open".** If this section
+and those disagree, those win. Everything below here is a **record of how the layer was
+built**, not a set of instructions — steps 0–6 are historical.
+ 
+**Note on why this wording changed twice.** The previous version said "Nothing in this section
+is outstanding" while section 10D listed the Q4 aggregate as unbuilt. Both could not be true.
+A reader caught it. **The lesson is not "check your work" — it is that two locations stating
+the same status is one location too many.** The fix is a single authoritative source and an
+explicit pointer to it, which is what the wording above does.
 
 ### Step 0 — profile `documento_proveedor` · ✅ DONE
 
@@ -2457,15 +3113,16 @@ Settled:
 Full record in section 9 under "The NIT normalisation — DONE." Distinct `nit_entidad` went
 4,888 → **4,759**, zero 10-character values remain, row count unchanged, `PASS=16`.
 
-### Step 2 — build the marts in this order 
+### Step 2 — the marts, in build order · ✅ DONE
 
-Dimensions first, then the fact, then the aggregate.
+Dimensions first, then the fact, then the aggregate. Built in this order; final shapes and the
+places where these original specs were overruled are recorded in section 10D.
 
 | Order | Model | Grain | Key notes |
 |---|---|---|---|
 | 1 | `dim_entidad` | **`(nit_entidad, nombre_entidad)`** — ~5,598 pairs, recount after the merges | Surrogate key = hash of both. Columns: `entidad_sk`, `nit_entidad`, `nit_entidad_raw`, `nombre_entidad`, `nombre_entidad_display` (junk-stripped), `departamento`, `ciudad`, `sector`, `orden`, `rama`, `unidades_por_nit`. `unique` + `not_null` on `entidad_sk` |
-| 2 | `dim_proveedor` | **one row per `documento_proveedor`** — ~1,201,629 rows + 1 unknown member | Settled in 10B. Columns: `proveedor_sk`, `documento_proveedor`, `tipo_doc_proveedor`, `proveedor_adjudicado` (most frequent spelling), `nombres_por_documento`, `es_pyme`. **Never join on `proveedor_adjudicado`** — free text. **Never truncate the ID** |
-| 3 | `fct_contratos` | one row per contract (5,457,149) | Partitioned monthly on `fecha_de_firma`, clustered `departamento, tipo_de_contrato, nombre_entidad`. FKs to both dimensions, tested with `relationships` |
+| 2 | `dim_proveedor` | **one row per `documento_proveedor`** — ~1,201,629 rows + 1 unknown member | Settled in 10B. Columns: `proveedor_sk`, `documento_proveedor`, `tipo_doc_proveedor`, `proveedor_adjudicado` (most frequent spelling), `nombres_por_documento`. **`es_pyme` was moved to the fact** — it is a per-contract attribute, never verified constant per supplier (see 10D). **Never join on `proveedor_adjudicado`** — free text. **Never truncate the ID** |
+| 3 | `fct_contratos` | one row per contract (5,457,149) | Partitioned monthly on `fecha_de_firma`, clustered **`entidad_sk, modalidad_contratacion, departamento`** — the original spec here said `departamento, tipo_de_contrato, nombre_entidad`, which predated `entidad_sk` and was overruled in 10D. FKs to both dimensions, tested with `relationships` |
 | 4 | `agg_entidad_modalidad` | entity × year × modality | Pre-aggregated so the API never scans the fact table |
 
 **On `dim_entidad` attributes:** `departamento`, `ciudad` and `sector` are contract-level columns
@@ -2488,43 +3145,46 @@ Full specification in **section 12** (Q1–Q4). Summary:
 Every trap listed under those questions becomes a dbt test or an explicit filter in the model,
 not a note in the API layer.
 
-### Step 4 — where incremental belongs, and the check to run first
+### Step 4 — incremental · ✅ ANSWERED, AND THE ANSWER IS NO
 
-Section 9 explains why staging stays a full rebuild. The received plan was `insert_overwrite` on
-`fct_contratos`. **Measure before committing to it:**
+Measured: a `fct_contratos` full rebuild scans **1.3 GiB**, ~4% of the monthly free tier at
+daily cadence. `insert_overwrite` was rejected on arithmetic, not taste. Full record in
+section 10D. `agg_entidad_modalidad` is also a full rebuild, at 536.4 MiB.
 
-```bash
-bq query --use_legacy_sql=false --dry_run --format=prettyjson \
-"SELECT * FROM \`secop2-project.secop_staging.stg_contratos\`"
-```
+The correctness wrinkle that would have applied had the numbers gone the other way, kept
+because it is the part people get wrong: staging is a **full rebuild containing all history**,
+so an `insert_overwrite` fact model must carry an explicit `where fecha_de_firma >= ...` inside
+the `is_incremental()` branch. Without it, dynamic partition overwrite replaces every partition
+on every run and you have paid for the complexity while gaining nothing.
 
-Staging costs 4.8 GiB because it parses a JSON blob. `fct_contratos` reads **typed, clustered
-columns** and will very likely scan under 1 GiB for a full rebuild. If so, incremental on the
-fact table is complexity bought for a résumé line, and a sharp interviewer will notice the
-arithmetic does not support it. "I measured and chose not to" is the stronger answer either way.
+Process error worth keeping: the first dry run measured a 12-column sketch (1.06 GiB) rather
+than the 18-column model actually built (1.3 GiB). **Dry-run the query you are going to build,
+not an approximation of it.**
 
-If the numbers do justify it, the correctness wrinkle: staging is a **full rebuild containing all
-history**, so an `insert_overwrite` fact model must carry an explicit
-`where fecha_de_firma >= ...` inside the `is_incremental()` branch. Without it, dynamic partition
-overwrite replaces every partition on every run and you have paid for the complexity while
-gaining nothing. The guard: only overwrite partitions the current run fully covers, or a complete
-month gets replaced by a partial one.
-
-`agg_entidad_modalidad` stays a full rebuild — it is small.
-
-### Step 5 — tests to add for the marts
+### Step 5 — mart tests · ✅ DONE
 
 | Test | Where | Severity | Why |
 |---|---|---|---|
 | `unique` + `not_null` on the surrogate key | both dimensions | error | Grain integrity |
-| `dbt_utils.expression_is_true` `length(nit_entidad)=9` | `dim_entidad` | error | The staging normalisation actually fired |
 | `relationships` | `fct_contratos.entidad_sk` → `dim_entidad` | error | Orphaned fact row |
 | `relationships` | `fct_contratos.proveedor_sk` → `dim_proveedor` | error | Same, supplier side |
-| `dbt_utils.expression_is_true` | `fct_contratos` | **warn** | `valor_pagado <= valor_del_contrato*1.5` — **414 known rows will trip this**, so it must be `warn` or the pipeline stops on day one |
-| Row-count reconciliation | `fct_contratos` vs `stg_contratos` | error | Same pattern as `assert_staging_reconciles_to_raw`. Still the most valuable test in the project |
-| `accepted_range` 0–1.5 on execution rate | mart/aggregate | error | Rates outside the band mean the filter logic is wrong |
-| Singular: no pre-signature statuses | `fct_contratos` | error | The 713 rows with a signature date in `Borrador`/`Cancelado`/etc. must not be counted as awarded contracts |
-| Singular: coverage denominator non-zero | Q4 aggregate | error | A coverage metric computed over zero rows must fail loudly, not render as 0% |
+| `unique` + `not_null` | `fct_contratos.id_contrato` | error | Grain integrity |
+| `not_null` | `fct_contratos.fecha_de_firma` | error | Partition column |
+| `accepted_values` (7 groups) | `fct_contratos.modalidad_grupo` | **warn** | A new source label falling into `Otra` |
+| `dbt_utils.expression_is_true` | `fct_contratos` | **warn** | `valor_pagado <= valor_del_contrato*1.5` — **414 known rows trip this**, so it must be `warn` or the pipeline stops on day one |
+| `dbt_utils.unique_combination_of_columns` | `agg_entidad_modalidad` | error | Three-column grain. `unique` only works on one column |
+| `assert_fct_reconciles_to_staging` | singular | error | Same pattern as `assert_staging_reconciles_to_raw`. Still the most valuable test in the project |
+| `assert_agg_reconciles_to_fct` | singular | error | Rows **and** total value, because a bad `CASE` can preserve the count while nulling values |
+
+Severity reasoning in section 10D. Two tests were added beyond the original plan
+(`accepted_values` on `modalidad_grupo`, and the composite-grain test on the aggregate).
+
+**Three planned tests are NOT built** — they belong to the Q4 aggregate, which does not exist
+yet: `accepted_range` 0–1.5 on the execution rate, a singular test excluding the 713
+pre-signature-status rows, and a singular test asserting the coverage denominator is non-zero.
+They are carried in the "Still open" list at the end of section 10D.
+
+**Total across the project: 5 models, 38 data tests, one intentional warning.**
 
 ### Step 6 — documentation and lineage
 
@@ -2547,14 +3207,15 @@ uv run dbt build                       # run + test, respecting dependency order
 uv run dbt build --select marts        # just the marts and their tests
 uv run dbt run --select +fct_contratos # the model and everything upstream of it
 uv run dbt test --select fct_contratos
+uv run dbt build --select fct_contratos agg_entidad_modalidad
 ```
 
 `dbt build` is preferable to `dbt run && dbt test`: it interleaves them, so a model whose tests
 fail does not have downstream models built on top of it.
 
-### After the marts
+### What comes next
 
-**Airflow (step 5).** Never used — DAGs, operators, scheduler, executors, XCom, sensors and
+**Airflow (step 5) — the live work.** Never used — DAGs, operators, scheduler, executors, XCom, sensors and
 backfills all need explaining from zero. Local Docker Compose, not Composer. Airflow runs the
 extractor and dbt as **containers** and holds no pipeline code itself.
 
@@ -2579,6 +3240,9 @@ extractor and dbt as **containers** and holds no pipeline code itself.
 | Entity grain | **`(nit_entidad, nombre_entidad)`** — settled in section 10, do not relitigate |
 | NIT key | **9 digits, DV truncated in staging** — settled in section 10 |
 | Q4 | **Two metrics, 2022+, `Comodato` excluded** — settled in section 10 |
+| Modality grouping | **`modalidad_grupo`, 7 buckets from 16 source labels** — settled in section 10D |
+| Fact materialisation | **Full rebuild, 1.3 GiB measured.** Incremental rejected on arithmetic |
+| Fact clustering | **`entidad_sk, modalidad_contratacion, departamento`** — settled in section 10D |
 
 ### Estimated schedule
 
@@ -2596,14 +3260,28 @@ extractor and dbt as **containers** and holds no pipeline code itself.
 The profiling revealed the story before any dashboard existed:
 
 ```
-Contratación directa             4,472,177   (76.2%)
-Contratación régimen especial      786,671   (13.4%)
-Mínima cuantía                     327,280    (5.6%)
-Licitación pública                  15,350    (0.3%)  ← open competitive bidding
+Directa                4,270,223   (78.3%)
+Régimen especial         746,620   (13.7%)
+Mínima cuantía           297,530    (5.5%)
+Selección abreviada      102,394    (1.9%)
+Competitiva abierta       38,503   (0.71%)  ← open tender + concurso de méritos
+No definido                1,385   (0.03%)
+Otra                         494   (0.01%)
 ```
 
-**Three quarters of Colombian public contracts are awarded directly, without competition.
-Open public tender is 0.3%.** Direct contracting is legal and often legitimate — professional
+**Over three quarters — 78.3% — of signed Colombian public contracts are awarded directly,
+without competition. Fully open competitive procedures account for 0.71%; open public tender
+alone (*licitación pública*, all three variants) is 0.43%.**
+
+**The earlier figures published here — 76.2% and 0.3% — were wrong in two independent ways.**
+The numerator missed `Contratación Directa (con ofertas)` (70,496 contracts) on the direct side,
+and `Licitación pública Obra Publica` (8,272) plus `Licitación Pública Acuerdo Marco de Precios`
+(1,180) on the tender side. The denominator was 5,869,822 raw rows, which includes 421,283
+unsigned contracts and 309 duplicates — the dashboard's universe is **5,457,149 signed
+contracts**. Both errors came from reading the top of a `GROUP BY` result instead of all of it.
+Full sixteen-label table in section 10D.
+
+Direct contracting is legal and often legitimate — professional
 services, genuine urgency — but the *rate* is a standard procurement-integrity indicator and it
 varies enormously between entities. That variation is what the dashboard exposes.
 
@@ -2626,9 +3304,9 @@ to lose credibility in the first paragraph.
 
 | | |
 |---|---|
-| **Metric** | % of contracts, and % of total value, awarded via `Contratación directa` |
+| **Metric** | % of contracts, and % of total value, awarded via direct contracting (`es_contratacion_directa`, which covers **both** source labels) |
 | **Grain** | contracting unit (`entidad_sk`), with roll-up to NIT available |
-| **Columns** | `modalidad_de_contratacion`, `entidad_sk`, `nombre_entidad`, `nit_entidad`, `departamento`, `fecha_de_firma`, `valor_del_contrato` |
+| **Columns** | `modalidad_grupo`, `es_contratacion_directa`, `entidad_sk`, `nombre_entidad`, `nit_entidad`, `departamento`, `fecha_de_firma`, `valor_del_contrato`. **Served from `agg_entidad_modalidad`, not the fact table** — 3.9 MB vs 87 MB per page load |
 | **Endpoint** | `GET /api/entities/direct-rate?departamento=&year=&min_contracts=` |
 | **Trap** | An entity with 3 contracts, all direct, shows 100%. Enforce a minimum contract count or the ranking is dominated by noise |
 | **Trap** | Report rate by **value** as well as by count — a hundred small competitive contracts plus one huge direct one is a very different picture from the reverse |
@@ -2694,10 +3372,10 @@ reporting discipline while claiming to measure execution.
 
 | Model | Grain | Notes |
 |---|---|---|
-| `fct_contratos` | one row per contract (5,457,149) | Deduplicated on `id_contrato`; partitioned monthly on `fecha_de_firma`; clustered `departamento, tipo_de_contrato, nombre_entidad`; FKs to both dimensions |
+| `fct_contratos` | one row per contract (5,457,149) | Deduplicated on `id_contrato`; partitioned monthly on `fecha_de_firma` (132 partitions); clustered `entidad_sk, modalidad_contratacion, departamento`; FKs to both dimensions |
 | `dim_entidad` | **one row per contracting unit** (~5,598) | `entidad_sk` hash of `(nit_entidad, nombre_entidad)`; carries `unidades_por_nit` |
 | `dim_proveedor` | **one row per `documento_proveedor`** (~1,201,629 + unknown member) | Settled in 10B: 99.82% of IDs carry one name. ID never truncated |
-| `agg_entidad_modalidad` | contracting unit × year × modality | Pre-aggregated so the API never scans the fact table |
+| `agg_entidad_modalidad` | contracting unit × year × modality group (~55,400) | Pre-aggregated so the API never scans the fact table. Serves **Q1 and Q3 only** — Q2 needs supplier grain and runs live against the fact; Q4 needs a median, which does not roll up, so it needs its own aggregate |
 
 The aggregate table matters for cost: the dashboard hits BigQuery on every page load, and
 letting it scan `fct_contratos` directly is how a free-tier project starts producing a bill.
@@ -2728,8 +3406,8 @@ Each is genuinely interesting. Each is also a month of work that stops the proje
 1. terraform/        DONE — bucket, 4 datasets, 3 SAs, registry, secret
 2. src/secop_elt/    DONE — extraction → GCS → BigQuery raw
 3. Full backfill     DONE — 5,457,450 rows, drift = 0, one fingerprint
-4. dbt/              staging DONE + green (PASS=16, NIT normalised); marts next
-5. airflow/          NOT STARTED  ← concepts get explained from scratch here
+4. dbt/              DONE — staging + 4 marts. PASS=42 WARN=1, 38 tests
+5. airflow/          NEXT  ← concepts get explained from scratch here
 6. dashboard/        NOT STARTED  — it's the demo, not the engineering
 ```
 
@@ -3218,7 +3896,450 @@ table at the end of section 10B.
 
 ---
 
-## 14. Glossary
+# 14. Session — Airflow Part 2 (design) + Part 3 (stack up) + impersonation fix
+
+Date: 2026-08-03
+
+---
+
+## 1. Airflow version — pinned 3.3.0
+
+Verified against PyPI release history on 2026-08-03, not from memory.
+Released 2026-07-06, ~4 weeks old, no 3.3.1 published yet.
+
+Constraints file used for the local venv:
+https://raw.githubusercontent.com/apache/airflow/constraints-3.3.0/constraints-3.12.txt
+(713 pinned lines, confirmed reachable)
+
+Provider version taken from that constraints file, not guessed:
+- apache-airflow-providers-docker==4.5.7
+
+uv version pinned in the extractor Dockerfile: **0.12.1**
+(verified with `docker run --rm ghcr.io/astral-sh/uv:latest --version`)
+
+Cost of 3.x: most Airflow content online targets 2.x. Official 3.x docs first,
+blog posts treated as suspect.
+
+---
+
+## 2. Part 2 — design decisions, settled
+
+### 2.1 DAG boundaries: 2 tasks
+
+    extract_incremental >> dbt_build
+
+**Extraction = one task.** The extractor already owns its internal ordering
+(extract → GCS → load → advance watermark) inside Python. Splitting it into
+Airflow tasks would mean passing GCS paths through XCom and re-implementing a
+transactional boundary that already exists. Airflow sees one task, exit code
+0 or non-zero.
+
+Cost: coarser retry granularity — a load failure re-runs extraction too. Free
+in practice, because extraction is idempotent by construction.
+
+**dbt = one task, `dbt build`.** Not one task per model, not Cosmos. Six models
+does not justify mirroring the dbt DAG into Airflow and maintaining two
+dependency graphs. `dbt build` already interleaves run + test correctly.
+
+Cost: no per-model view in the Airflow UI. Acceptable — `dbt docs` gives a
+better version of that view anyway.
+
+### 2.2 Ordering rule — which layer enforces what
+
+Two distinct rules, and they live in different places:
+
+| Rule | Enforced by |
+|---|---|
+| extract → upload → load → advance watermark | Python, inside the container |
+| extraction → dbt | Airflow's `>>` edge, default `trigger_rule='all_success'` |
+
+Airflow never sees the first three steps. Its only contribution is "don't start
+dbt until extraction exits clean."
+
+What makes retries *safe* is not Airflow — it is the two idempotency mechanisms
+that already exist beneath it: the deterministic GCS path and the partition
+decorator with WRITE_TRUNCATE.
+
+### 2.3 Extractor: container image, not a Python callable
+
+A TaskFlow `@task` callable would require the extractor's full dependency tree
+(google-cloud-*, pydantic, requests) installed into the Airflow worker
+environment — exactly the dependency collision the isolation was built to avoid.
+
+Use `DockerOperator` against an image in Artifact Registry.
+
+Cost: a build/push step in the loop, slower than editing a function.
+Payoff: the artifact Airflow runs is identical to what would deploy anywhere
+else.
+
+**Image workflow decided:** build locally, tag with the full Artifact Registry
+path from the start, iterate against the local tag, push when done.
+`DockerOperator` gets `force_pull=False` so it uses the local image.
+
+### 2.4 Watermark vs `data_interval` — the cost, finally named
+
+Watermark wins (self-heals a multi-day gap; an interval-driven window under
+`catchup=False` would silently skip it). What that costs:
+
+1. **Airflow's "Clear" and backfill stop meaning what they normally mean.**
+   Airflow assumes each run is parameterised by its own `logical_date` and is
+   independently re-runnable. Here, clearing a past run does not re-extract that
+   date — it reads whatever the watermark currently says. The button is still in
+   the UI. It lies.
+
+2. **`max_active_runs=1` is structural, not tuning.** All cross-run parallelism
+   is surrendered, because two runs racing on one watermark row is a
+   correctness bug.
+
+3. **Auditability moves out of Airflow.** Normally `logical_date` tells you both
+   when a run happened and what data it owns. Here those are decoupled — to know
+   what a run extracted you read `secop_meta`, not Airflow's metadata DB.
+   Airflow becomes a scheduler that triggers work, not a record of work done.
+
+One-line summary for the README: *bought self-healing against a source with no
+CDC, paid for it with Airflow's own replay semantics.*
+
+### 2.5 Deliberately out of scope
+
+- Per-model dbt tasks / Cosmos
+- Sensors, SLAs
+- Dynamic task mapping (backfill stays a one-time CLI operation outside Airflow)
+- Alerting integrations — README bullet as future work, not code
+- Re-implementing dbt test severity as Airflow branching
+
+---
+
+## 3. Airflow stack — built and running
+
+### 3.1 Layout
+
+    ~/dev/secop2-elt/airflow/
+    ├── docker-compose.yaml
+    ├── Dockerfile
+    ├── .env              (gitignored)
+    ├── .env.example      (committed)
+    ├── pyproject.toml
+    ├── dags/  logs/  config/  plugins/
+
+### 3.2 Deltas from the official 3.3.0 reference compose file
+
+Removed: `redis`, `airflow-worker`, `flower` (Celery only);
+`airflow-triggerer` (deferrable operators only — none used);
+both `AIRFLOW__CELERY__*` env vars and the redis `depends_on`.
+
+Changed:
+- `CeleryExecutor` → `LocalExecutor`
+- `LOAD_EXAMPLES: 'true'` → `'false'`
+- `image:` → `build: .` + `image: secop2-airflow:3.3.0`
+- `_PIP_ADDITIONAL_REQUIREMENTS` hardcoded empty (deps live in the Dockerfile)
+
+Added to the common env block: `HOST_ADC_PATH`, `GCP_PROJECT_ID`,
+`EXTRACTOR_IMAGE`, `DBT_IMAGE` — host-side facts the DAG needs to construct
+DockerOperator mounts.
+
+Added to **airflow-scheduler only**: `/var/run/docker.sock:/var/run/docker.sock`.
+Only the scheduler needs it — under LocalExecutor, tasks run as scheduler
+subprocesses. The apiserver is a viewer; the dag-processor only parses.
+
+**YAML gotcha worth remembering:** `<<:` merges mappings, not sequences.
+`volumes:` is a list, so redefining it in a service *replaces* the anchor's list
+rather than appending. The scheduler therefore restates all four bind mounts
+plus the socket. Miss this and `dags/` silently disappears from the container.
+
+### 3.3 Dockerfile (airflow/)
+
+    FROM apache/airflow:3.3.0
+    RUN pip install --no-cache-dir apache-airflow-providers-docker==4.5.7
+
+Extending the image rather than using `_PIP_ADDITIONAL_REQUIREMENTS`, which
+reinstalls on every container start (upstream's own comment calls it
+quick-checks-only).
+
+### 3.4 .env
+
+    AIRFLOW_UID=501
+    FERNET_KEY=<generated>
+    AIRFLOW__API_AUTH__JWT_SECRET=<generated>
+    HOST_ADC_PATH=$HOME/.config/gcloud/application_default_credentials.json
+    GCP_PROJECT_ID=secop2-project
+    EXTRACTOR_IMAGE=...
+    DBT_IMAGE=...
+
+Fernet key must be 32 url-safe-base64 bytes:
+`python3 -c "import base64,os;print(base64.urlsafe_b64encode(os.urandom(32)).decode())"`
+`openssl rand -base64 32` can emit `+` and `/` and produces an invalid key.
+
+**Airflow gets its own `.env`, separate from the repo root one.** This compose
+file uses `env_file:`, which injects every variable into every container —
+`SOCRATA_APP_TOKEN` has no business being in Airflow's environment.
+
+### 3.5 Local venv (airflow/)
+
+    uv venv --python 3.12
+    uv pip install "apache-airflow==3.3.0" "apache-airflow-providers-docker==4.5.7" \
+      --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-3.3.0/constraints-3.12.txt"
+
+`--constraint` is not style. Airflow's dependency tree is large enough that
+unconstrained resolution either hangs or lands on an untested combination.
+
+This venv is **only** for PyCharm autocomplete and DAG unit tests. Airflow runs
+in Docker. Nothing here is on the execution path. Say so in the README.
+
+### 3.6 Verified running
+
+Five services, four staying up:
+
+| Service | State |
+|---|---|
+| postgres | Up (healthy) |
+| airflow-init | **Exited (0)** — one-shot job, correct |
+| airflow-apiserver | Up (healthy), :8080 |
+| airflow-scheduler | Up (healthy) |
+| airflow-dag-processor | Up (healthy) |
+
+`docker compose exec airflow-scheduler airflow version` → `3.3.0`
+`docker compose exec airflow-scheduler docker ps` → lists the host's containers
+
+That last command is the whole Docker-outside-of-Docker design proving itself:
+the scheduler container listed the host's containers, *including itself*. It is
+not running a nested Docker — it holds a phone line to the host daemon.
+
+---
+
+## 4. Docker socket — environment finding
+
+Docker Desktop for Mac's real endpoint is `~/.docker/run/docker.sock`.
+`/var/run/docker.sock` exists only as a compatibility symlink, created when
+*Settings → Advanced → "Allow the default Docker socket to be used"* is enabled.
+
+It was already enabled on this machine, so the mount works. A fresh clone on a
+default Docker Desktop install would fail. **One README line required:**
+requires that setting enabled.
+
+Trade-off already accepted: mounting the socket gives the scheduler container
+root-equivalent access to the host. Fine for a single-operator local box, not
+for a shared machine.
+
+---
+
+## 5. The impersonation finding — the real work of this session
+
+### 5.1 The problem
+
+ADC type checked:
+
+    python3 -c "import json,os;print(json.load(open(os.path.expanduser(
+      '~/.config/gcloud/application_default_credentials.json')))['type'])"
+    → authorized_user
+
+`authorized_user` = the human, who is **Owner** on secop2-project.
+
+The extractor built all four GCP clients with `project=` and no `credentials=`,
+so it fell back to ADC. **The entire 5.4M-row backfill ran as Owner.** The three
+least-privilege service accounts existed in Terraform and were used by dbt, but
+the extractor never touched them.
+
+Two consequences: the backfill could never have hit a permissions error, so
+`sa-secop-pipeline`'s IAM bindings had never actually been tested; and
+containerising as-is would have meant mounting personal Owner credentials into
+a container — strictly worse than before.
+
+### 5.2 The fix — and the trap in the obvious version
+
+The obvious fix, `gcloud auth application-default login
+--impersonate-service-account=...`, **would have broken dbt.** It rewrites the
+single global ADC file. `profiles.yml` impersonates `sa-secop-dbt` *on top of*
+ADC, which works because the human holds `serviceAccountTokenCreator` on the dbt
+SA. If ADC became `sa-secop-pipeline`, the pipeline SA would need tokenCreator
+on the dbt SA to chain — a binding Terraform never granted.
+
+Correct fix: impersonate **explicitly in code**, leaving ADC as the human
+identity. Same pattern dbt already uses. One credential file, two consumers,
+each impersonating its own SA.
+
+`config.py` — new setting:
+
+    impersonate_service_account: str | None = None
+
+`config.py` — new module-level factory:
+
+    @lru_cache(maxsize=1)
+    def get_credentials():
+        from google.auth import default, impersonated_credentials
+        settings = get_settings()
+        source, _ = default()
+        if not settings.impersonate_service_account:
+            logger.info("credentials: ADC direct (no impersonation)")
+            return source
+        logger.info("credentials: impersonating %s",
+                    settings.impersonate_service_account)
+        return impersonated_credentials.Credentials(
+            source_credentials=source,
+            target_principal=settings.impersonate_service_account,
+            target_scopes=["https://www.googleapis.com/auth/cloud-platform"],
+        )
+
+Also added `logger = logging.getLogger(__name__)` at module level.
+
+Design notes:
+- Lazy import — `config.py` still imports with zero credentials, so tests and
+  `--help` stay credential-free.
+- `lru_cache` — impersonation is an STS round trip. Four clients building four
+  independent Credentials objects means four token exchanges at startup and four
+  separate refresh cycles. One shared object, one exchange.
+- Default `None` — nothing changes until opted in, so both paths are testable.
+- `google-auth` is already transitive via every google-cloud-* package. No
+  dependency change.
+
+**Four call sites**, each gaining `credentials=get_credentials()`:
+
+| File | Client |
+|---|---|
+| config.py | `SecretManagerServiceClient` (inside `resolve_token`) |
+| storage.py | `storage.Client` |
+| loader.py | `bigquery.Client` |
+| watermark.py | `bigquery.Client` |
+
+Miss one and that one still runs as Owner.
+
+`project=` deliberately kept explicit: impersonated credentials carry no quota
+project, so a client relying on inference would fail on billing attribution.
+
+### 5.3 The silent-failure trap
+
+First attempt used `SECOP_IMPERSONATE_SERVICE_ACCOUNT`. `SettingsConfigDict`
+has **no `env_prefix`**, so pydantic-settings looked for
+`IMPERSONATE_SERVICE_ACCOUNT`, and `extra="ignore"` discarded the prefixed one
+without complaint. The field stayed `None`, the early return fired, and the run
+authenticated as Owner exactly as before — no error, no warning, identical log
+output.
+
+This is precisely why the `credentials:` log line was added. Correct usage:
+
+    IMPERSONATE_SERVICE_ACCOUNT=sa-secop-pipeline@secop2-project.iam.gserviceaccount.com \
+      uv run secop-elt incremental
+
+### 5.4 Verified
+
+    credentials: impersonating sa-secop-pipeline@secop2-project.iam.gserviceaccount.com
+    incremental from 2026-07-21 (watermark 2026-07-28 - 7d lookback)
+    run 8dc55a853454: 2 windows, fingerprint 2026-08-03T13:47:43.535Z
+    window 2026-07: 106840 rows -> ...ingestion_date=2026-08-03/window=2026-07.jsonl.gz (37.4 MB)
+    window 2026-08: 1906 rows -> ... (0.5 MB)
+    loading .../ingestion_date=2026-08-03/*.jsonl.gz -> secop2-project.secop_raw.contratos$20260803
+    loaded 108746 rows (450583341 bytes processed)
+    watermark[incremental] -> 2026-08-03 (108746 rows)
+    run 8dc55a853454 finished: success (2/2 windows, 108746 rows)
+
+One run exercised all four permission paths as the pipeline SA: Secret Manager
+read, GCS write, BigQuery load into `secop_raw`, BigQuery DML into `secop_meta`.
+All passed. **The IAM bindings were correct from the start — they had simply
+never been tested.** That is now demonstrated rather than assumed.
+
+---
+
+## 6. Credentials in the container — corrected design
+
+Initial plan was to mount ADC into the Airflow container. **Wrong, and the
+reason is the core Docker-outside-of-Docker trap:**
+
+`DockerOperator` does not run the container inside Airflow. It talks to the
+*host's* daemon through the socket, and the daemon creates a **sibling**
+container. Therefore:
+
+- Every path in a `DockerOperator` mount is resolved **by the host daemon
+  against the host filesystem**, not inside the Airflow container.
+- Credentials must reach the *extractor* container, which the host launches
+  directly.
+- **Airflow itself never touches GCP and needs no credentials at all.**
+
+Final design: `DockerOperator` mounts `HOST_ADC_PATH` read-only into the child
+container and sets `IMPERSONATE_SERVICE_ACCOUNT`. Airflow only needs to *know*
+the host path, passed as a plain env var.
+
+Honest framing for the README: this is not zero-credential. A file exists on
+disk. The difference from a service account key is specific and real — it is a
+personal OAuth refresh token, revocable in one command
+(`gcloud auth application-default revoke`), not a standing service identity.
+**"No key files" was never "no credentials" — it was "no long-lived,
+unrevocable, silently-leakable ones."**
+
+---
+
+## 7. Corrections #22–#28 (Claude's, this session)
+
+22. Predicted the compose file defines 4 services. It defines **5** —
+    `airflow-dag-processor` is standalone in Airflow 3.x, split out of the
+    scheduler. Missed a real 3.x architecture change.
+23. Wrote the service name as `airflow-api-server`. It is `airflow-apiserver`,
+    one word.
+24. Said to mount ADC into the Airflow container. Wrong — DooD means mount
+    paths are host paths, and Airflow needs no GCP credentials at all. The
+    correction made the design smaller.
+25. Left `airflow-init` as a comment placeholder while telling Daniel to "keep
+    the upstream block" — but he was typing by hand, so there was nothing to
+    keep. Broke compose validation:
+    `services.airflow-init must be a mapping`.
+26. Predicted uv `0.9.7`. Actual `0.12.1` — four minor versions off.
+27. Predicted the `serviceAccountTokenCreator` binding on `sa-secop-pipeline`
+    would be missing. It was present. Reasoning was that nothing would have
+    forced it to be added; the flaw was assuming the bindings were built
+    reactively when they were built declaratively up front for all three SAs.
+28. Predicted the first impersonated run would fail on a downstream permission,
+    most likely `secop_meta`. It succeeded completely on the first attempt.
+
+Pattern worth noting across 26–28: three consecutive wrong predictions, all in
+the same direction — assuming something would be missing or broken. Version
+numbers from memory in particular are now wrong more often than right in this
+project.
+
+---
+
+## 8. Open items — start of next session
+
+**Immediate, in order:**
+
+1. `.dockerignore` at repo root — **before** the Dockerfile. Must exclude
+   `.env`, `.venv/`, `**/.venv/`, `.git/`, `**/__pycache__/`, `airflow/`,
+   `dbt/`, `terraform/`, `out/`, `scripts/`, `*.log`, `.DS_Store`,
+   `PROJECT_NOTES.md`. Without it, `COPY` ships the Socrata token into an
+   image layer and a macOS-built `.venv` into a Linux container.
+2. Extractor `Dockerfile` at repo root. Shape agreed: `python:3.12-slim`, uv
+   binary copied from `ghcr.io/astral-sh/uv:0.12.1`, two `uv sync --frozen`
+   calls (deps layer separate from source layer for cache reuse),
+   `PYTHONUNBUFFERED=1`, non-root `appuser`, `ENTRYPOINT ["secop-elt"]` and no
+   `CMD` so `docker run <image> incremental` works and `DockerOperator`'s
+   `command=` appends naturally.
+3. Build and run the extractor image **by hand**, outside Airflow, until
+   `docker run ... incremental` completes a real run. Wiring it into a DAG
+   before that means every failure has two possible causes.
+4. dbt image, same treatment.
+5. The DAG itself — 2 tasks, `catchup=False`, `max_active_runs=1`,
+   schedule 11:00 UTC, `execution_timeout` set, retries only for transient
+   failures.
+
+**Decisions still open:**
+
+- **`env_prefix="SECOP_"` in `SettingsConfigDict`.** Currently the settings
+  occupy generic environment names — `PAGE_SIZE`, `MAX_RETRIES`,
+  `REQUEST_TIMEOUT_S` — which is a collision risk once the container shares an
+  environment with Airflow-injected variables. A prefix makes every variable
+  unambiguously ours. Cost: rename across `.env` and docs. Recommendation: do
+  it before the container multiplies where these names appear.
+- **Apple Silicon / platform.** Local builds are `linux/arm64`, correct for
+  local `DockerOperator`. Anything running on GCP compute needs
+  `--platform linux/amd64`; without it the failure is an `exec format error`
+  that reads like a corrupt image. README note required.
+
+**README lines owed:**
+
+- Airflow 3.3.0 pinned, verified 2026-08-03
+- Requires Docker Desktop's "Allow the default Docker socket" setting
+- The local `airflow/.venv` is for editor/tests only; Airflow runs in Docker
+- The watermark-vs-`data_interval` trade-off sentence from §2.4
+- The credentials framing from §6
+
+## 15. Glossary
 
 | Term | Plain meaning |
 |---|---|

@@ -11,7 +11,7 @@ from datetime import date
 from google.api_core.exceptions import NotFound
 from google.cloud import bigquery
 
-from secop_elt.config import Settings, get_settings
+from secop_elt.config import Settings, get_settings, get_credentials
 
 log = logging.getLogger(__name__)
 
@@ -35,7 +35,10 @@ RAW_SCHEMA = [
 class BigQueryLoader:
     def __init__(self, settings: Settings | None = None) -> None:
         self.s = settings or get_settings()
-        self._client = bigquery.Client(project=self.s.gcp_project_id)
+        self._client = bigquery.Client(
+            project=self.s.gcp_project_id,
+            credentials=get_credentials(),
+        )
 
     def ensure_raw_table(self) -> None:
         """Create the raw table if absent. Must exist before a partition

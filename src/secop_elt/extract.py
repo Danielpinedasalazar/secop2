@@ -50,7 +50,7 @@ class Pipeline:
     def _run(
         self,
         pipeline: str,
-        windows: list[tuple[date, date, str]],
+        windows: list[tuple[str, str]],
         new_watermark: date,
     ) -> int:
         """Extract -> GCS -> BigQuery -> watermark. Returns rows loaded.
@@ -74,15 +74,15 @@ class Pipeline:
 
         try:
             # --- extract every window to GCS ---------------------------------
-            for w_start, w_end, label in windows:
-                expected = self.socrata.count(self.socrata.window_where(w_start, w_end))
+            for label, where in windows:
+                expected = self.socrata.count(where)
                 if expected == 0:
                     log.info("window %s: empty, skipped", label)
                     windows_done += 1
                     continue
 
                 _, written = self.gcs.write_window(
-                    self.socrata.paginate(self.socrata.window_where(w_start, w_end)),
+                    self.socrata.paginate(where),
                     ingestion_date=ingestion_date,
                     window_label=label,
                     run_id=run_id,
@@ -148,7 +148,10 @@ class Pipeline:
     def run_backfill(self, start: date | None = None, end: date | None = None) -> int:
         start = start or self.s.backfill_start
         end = end or (date.today() + timedelta(days=1))
-        windows = month_windows(start, end)
+        windows = [
+            (label, self.socrata.window_where(s, e))
+            for s, e, label in month_windows(start, end)
+        ]
         log.info("backfill %s -> %s (%d months)", start, end, len(windows))
         # Never advance past today: `end` is a requested bound, not evidence of
         # loaded data. A future watermark makes the next incremental run compute
@@ -166,7 +169,16 @@ class Pipeline:
         # idempotent; a gap loses data permanently.
         start = wm - timedelta(days=self.s.lookback_days)
         end = date.today() + timedelta(days=1)
-        windows = month_windows(start, end)
+        windows = [
+            (label, self.socrata.window_where(s, e))
+            for s, e, label in month_windows(start, end)
+        ]
+
+        # Edits to contracts signed before the month windows begin. Without
+        # this, a 2020 contract edited yesterday is never re-fetched and the
+        # raw table keeps a stale copy forever. Measured: ~35k rows/week.
+        first_month = date(start.year, start.month, 1)
+        windows.append(("edits", self.socrata.edits_where(start, first_month)))
         log.info("incremental from %s (watermark %s - %dd lookback)",
                  start, wm, self.s.lookback_days)
         return self._run(PIPELINE_INCREMENTAL, windows, new_watermark=end - timedelta(days=1))

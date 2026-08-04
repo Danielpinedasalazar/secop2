@@ -139,3 +139,41 @@ models:
               - entidad_sk
               - anio
               - modalidad_grupo
+  
+  - name: agg_entidad_ejecucion
+    description: >
+      Q4. One row per contracting unit. Reporting coverage and median
+      execution rate, over finished contracts signed from 2022 onward,
+      excluding Comodato and zero-value contracts. Entity grain because
+      medians do not roll up.
+    columns:
+
+      - name: entidad_sk
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_entidad')
+                field: entidad_sk
+
+      - name: contratos_finalizados
+        description: The denominator. Never render a metric without it.
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 1
+                inclusive: true
+
+      - name: ejecucion_mediana
+        description: >
+          Median paid/contracted, over the reporting subset only. NULL for
+          entities where no finished contract records a payment — which is
+          itself a finding, not a defect.
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+                max_value: 1.5
+                inclusive: true

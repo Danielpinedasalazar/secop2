@@ -3,15 +3,18 @@ from __future__ import annotations
 
 from datetime import date
 from functools import lru_cache
+import logging
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+logger = logging.getLogger(__name__)
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
+        env_prefix="SECOP_",
         extra="ignore",  # tolerate unrelated vars in .env
     )
 
@@ -25,6 +28,10 @@ class Settings(BaseSettings):
     bq_table_raw: str = "contratos"
     bq_table_watermark: str = "watermarks"
     bq_table_runs: str = "load_runs"
+
+    # Impersonation target. None = use ADC directly (your human identity).
+    # Set in the container so the pipeline runs as sa-secop-pipeline, not as you.
+    impersonate_service_account: str | None = None
 
     # --- Socrata -------------------------------------------------------------
     socrata_domain: str = "https://www.datos.gov.co"
@@ -88,7 +95,9 @@ class Settings(BaseSettings):
 
         from google.cloud import secretmanager
 
-        client = secretmanager.SecretManagerServiceClient()
+        client = secretmanager.SecretManagerServiceClient(
+            credentials=get_credentials()
+        )
         name = (
             f"projects/{self.gcp_project_id}/secrets/"
             f"{self.socrata_secret_name}/versions/latest"
@@ -100,3 +109,24 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     """Cached so the environment is parsed once per process."""
     return Settings()
+
+@lru_cache(maxsize=1)
+def get_credentials():
+    """ADC, optionally wrapped in impersonation. Cached: the token exchange
+    is a network round trip and all four clients want the same identity."""
+    from google.auth import default, impersonated_credentials
+
+    settings = get_settings()
+    source, _ = default()
+
+    if not settings.impersonate_service_account:
+        logger.info("credentials: ADC direct (no impersonation)")
+        return source
+
+    logger.info("credentials: impersonating %s", settings.impersonate_service_account)
+
+    return impersonated_credentials.Credentials(
+        source_credentials=source,
+        target_principal=settings.impersonate_service_account,
+        target_scopes=["https://www.googleapis.com/auth/cloud-platform"],
+    )

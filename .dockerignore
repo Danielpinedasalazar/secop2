@@ -1,0 +1,13 @@
+.git/
+.venv/
+**/.venv/
+**/__pycache__/
+.env
+.DS_Store
+airflow/
+dbt/
+terraform/
+out/
+scripts/
+*.log
+PROJECT_NOTES.md

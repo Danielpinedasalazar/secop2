@@ -15,7 +15,8 @@ from pathlib import Path
 
 from google.cloud import storage
 
-from secop_elt.config import Settings, get_settings
+from secop_elt.config import Settings, get_settings, get_credentials
+
 
 log = logging.getLogger(__name__)
 
@@ -23,7 +24,10 @@ log = logging.getLogger(__name__)
 class GcsWriter:
     def __init__(self, settings: Settings | None = None) -> None:
         self.s = settings or get_settings()
-        self._client = storage.Client(project=self.s.gcp_project_id)
+        self._client = storage.Client(
+            project=self.s.gcp_project_id,
+            credentials=get_credentials(),
+        )
         self._bucket = self._client.bucket(self.s.gcs_bucket)
 
     def object_path(self, ingestion_date: date, window_label: str) -> str:

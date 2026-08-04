@@ -13,7 +13,7 @@ from datetime import date, datetime, timezone
 from google.api_core.exceptions import NotFound
 from google.cloud import bigquery
 
-from secop_elt.config import Settings, get_settings
+from secop_elt.config import Settings, get_settings, get_credentials
 
 log = logging.getLogger(__name__)
 
@@ -54,7 +54,10 @@ class RunContext:
 class MetaStore:
     def __init__(self, settings: Settings | None = None) -> None:
         self.s = settings or get_settings()
-        self._client = bigquery.Client(project=self.s.gcp_project_id)
+        self._client = bigquery.Client(
+            project=self.s.gcp_project_id,
+            credentials=get_credentials(),
+        )
 
     # --- setup ---------------------------------------------------------------
 

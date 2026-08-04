@@ -6,11 +6,19 @@ of dicts.
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Iterator
 from datetime import date
 
 import requests
 from requests.adapters import HTTPAdapter
+
+from requests.exceptions import (
+    ChunkedEncodingError,
+    ConnectionError as ReqConnectionError,
+    Timeout,
+)
+
 from urllib3.util.retry import Retry
 
 from secop_elt.config import Settings, get_settings
@@ -55,18 +63,46 @@ class SocrataClient:
         return session
 
     def _get(self, params: dict) -> list[dict]:
-        r = self._session.get(
-            self.s.resource_url,
-            params=params,
-            # (connect, read). Connect should fail fast; a big page legitimately
-            # takes a long time to read.
-            timeout=(10, self.s.request_timeout_s),
+        """Body-level retry.
+
+        urllib3's Retry only covers failures that happen BEFORE the response
+        is handed to us. IncompleteRead happens while reading the body, after
+        that point, so it slips past the adapter entirely.
+
+        Safe to re-issue: keyset pagination means every request is fully
+        described by its params. No cursor, no server-side state.
+        """
+        last_exc: Exception | None = None
+
+        for attempt in range(1, self.s.max_retries + 1):
+            try:
+                r = self._session.get(
+                    self.s.resource_url,
+                    params=params,
+                    # (connect, read). Connect fails fast; a big page
+                    # legitimately takes a long time to read.
+                    timeout=(10, self.s.request_timeout_s),
+                )
+                if r.status_code != 200:
+                    # Socrata returns a JSON body explaining SoQL errors.
+                    # Not retried: a 400 will be a 400 forever.
+                    raise SocrataError(f"HTTP {r.status_code}: {r.text[:500]}")
+                return r.json()
+
+            except (ChunkedEncodingError, ReqConnectionError, Timeout, ValueError) as exc:
+                last_exc = exc
+                if attempt == self.s.max_retries:
+                    break
+                sleep_s = self.s.backoff_factor ** attempt
+                log.warning(
+                    "request failed (%s), attempt %d/%d, retrying in %.0fs",
+                    type(exc).__name__, attempt, self.s.max_retries, sleep_s,
+                )
+                time.sleep(sleep_s)
+
+        raise SocrataError(
+            f"request failed after {self.s.max_retries} attempts: {last_exc}"
         )
-        if r.status_code != 200:
-            # Socrata returns a JSON body explaining SoQL errors. Surfacing it
-            # turns "400 Bad Request" into an actionable message.
-            raise SocrataError(f"HTTP {r.status_code}: {r.text[:500]}")
-        return r.json()
 
     # --- consistency ---------------------------------------------------------
 
@@ -96,13 +132,20 @@ class SocrataClient:
         )
 
     @staticmethod
-    def incremental_where(since: date) -> str:
-        """Newly signed OR recently modified. The OR is the whole incremental
-        strategy: fecha_de_firma catches new contracts, ultima_actualizacion
-        catches edits to old ones (for the 58% of rows that have it)."""
-        ts = f"{since.isoformat()}T00:00:00.000"
+    def edits_where(since: date, before: date) -> str:
+        """Contracts edited since `since` but signed before `before`.
+
+        The month windows filter on fecha_de_firma, so an edit to an old
+        contract is invisible to them. This window catches exactly that set,
+        with no overlap: `fecha_de_firma < before` is the complement of the
+        month windows' range.
+
+        Ceiling: ultima_actualizacion is 42% null, so this can only ever see
+        58% of contracts. Documented as a limitation, not solvable here.
+        """
         return (
-            f"(fecha_de_firma >= '{ts}' OR ultima_actualizacion >= '{ts}')"
+            f"ultima_actualizacion >= '{since.isoformat()}T00:00:00.000' "
+            f"AND fecha_de_firma < '{before.isoformat()}T00:00:00.000'"
         )
 
     # --- pagination ----------------------------------------------------------
