@@ -4339,7 +4339,441 @@ project.
 - The watermark-vs-`data_interval` trade-off sentence from §2.4
 - The credentials framing from §6
 
-## 15. Glossary
+
+# 15. Session — Containerisation (extractor + dbt), and what it exposed
+
+Date: 2026-08-04
+
+The goal was packaging. The value was the two correctness bugs that packaging
+uncovered.
+
+---
+
+## 1. Extractor Dockerfile — built, verified
+
+`Dockerfile` at repo root. Final shape:
+
+    FROM python:3.12-slim
+    COPY --from=ghcr.io/astral-sh/uv:0.12.1 /uv /uvx /usr/local/bin/
+    ENV PYTHONUNBUFFERED=1 UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy \
+        UV_CACHE_DIR=/tmp/uv-cache UV_PYTHON=python3.12 \
+        UV_PYTHON_DOWNLOADS=never UV_PROJECT_ENVIRONMENT=/app/.venv \
+        PATH="/app/.venv/bin:$PATH"
+    RUN useradd --create-home --uid 1000 appuser
+    WORKDIR /app
+    RUN chown appuser:appuser /app
+    USER appuser
+    COPY --chown=appuser:appuser pyproject.toml uv.lock ./
+    RUN uv sync --frozen --no-install-project --no-dev
+    COPY --chown=appuser:appuser README.md ./
+    COPY --chown=appuser:appuser src/ ./src/
+    RUN uv sync --frozen --no-dev --no-editable
+    ENTRYPOINT ["secop-elt"]
+
+Decisions worth defending in an interview:
+
+| Choice | Reason |
+|---|---|
+| uv copied from its own image, not `pip install uv` | Keeps uv out of the runtime environment where it could take part in dependency resolution. Cost: one more registry (ghcr.io) that must be up at build time |
+| `UV_PYTHON=python3.12` + `UV_PYTHON_DOWNLOADS=never` | Without these, uv may download a managed CPython and install into *that*. Two Pythons in one image, and `PATH` pointing at the wrong venv. `never` turns a silent surprise into a build failure |
+| No `PYTHONDONTWRITEBYTECODE` | The reflex pairing with `PYTHONUNBUFFERED`, deliberately omitted: it is inherited by the subprocess uv uses to precompile and can silently cancel `UV_COMPILE_BYTECODE=1` |
+| `USER appuser` **before** the sync, not a trailing `chown -R` | `chown -R` rewrites every file's metadata, so Docker writes a second full copy of the venv as a new layer. Building as the final user avoids duplicating ~150 MB |
+| `--no-editable` on the second sync | Default `uv sync` writes a `.pth` pointing at `/app/src`, so the venv is not self-contained. Same class of breakage as the iCloud incident |
+| Two `uv sync` calls | Measured: editing `socrata.py` and rebuilding took **2.0s**, deps layer cached |
+| No `CMD` | There is no safe default between `backfill` and `incremental`. Forcing the caller to say which is correct, and `DockerOperator`'s `command=` appends naturally |
+
+Verified by hand, in order: `--help` (credential-free, proves the lazy import in
+`get_credentials` still holds) → a real `incremental` → a second `incremental`
+on the same day.
+
+**Idempotency demonstrated, not assumed:**
+
+| | Run 1 | Run 2 |
+|---|---|---|
+| Rows loaded | 108,746 | 108,746 |
+| Partition | `$20260804` | `$20260804` |
+| Watermark after | 2026-08-04 | 2026-08-04 |
+
+---
+
+## 2. Finding #1 — `IncompleteRead` slips past urllib3's Retry
+
+First containerised run died mid-page 4:
+
+    ('Connection broken: IncompleteRead(3387 bytes read, 2757 more expected)')
+
+The container was not at fault. The run failed **cleanly** — 0 rows to GCS, 0 to
+BigQuery, watermark untouched, run marked `failed` in `secop_meta.load_runs`.
+The failure-path design held up under a real failure for the first time.
+
+**Why `max_retries=5` did not fire.** `urllib3.util.retry.Retry` on the
+`HTTPAdapter` retries failures that occur **before** the response object is
+handed to the caller — connect errors, DNS, status codes in the forcelist. This
+connection succeeded. The break happened while reading the body, after the
+adapter had already stepped away. `IncompleteRead` therefore bypasses it every
+time.
+
+Not an edge case here: pages carry 85 columns at ~45 MB, over an international
+link. Observed rate roughly 1 in 2 runs before the fix.
+
+**Fix — body-level retry inside `SocrataClient._get`.** Wrap the request in a
+loop catching `ChunkedEncodingError`, `ConnectionError`, `Timeout` and
+`ValueError` (a truncated body can also surface as a `JSONDecodeError`, which
+subclasses `ValueError`). Sleep `backoff_factor ** attempt` → 2s, 4s, 8s, 16s.
+
+`SocrataError` is deliberately **not** caught: it subclasses `RuntimeError` and
+escapes the handler, so a 400 from a malformed SoQL query fails immediately
+instead of retrying five times.
+
+Safe to re-issue because keyset pagination is stateless — every request is fully
+described by its own params. No cursor, no server-side session.
+
+**Cost:** the retry unit is one request, so a failure re-downloads the full 45 MB
+page. Socrata supports no partial-body resume, so there is no cheaper option.
+
+**Retries stay at 5.** If Socrata is down, the run should fail so Airflow retries
+tomorrow, not hang for an hour.
+
+---
+
+## 3. Finding #2 — the incremental run never saw edits to old contracts
+
+Spotted from a log line, not from the code: the incremental start date moved
+from `2026-07-27` to `2026-07-28` and the row count stayed byte-identical at
+106,840. A date-driven window whose size does not respond to the date is not
+filtering on that date.
+
+`_run` built every window from `window_where`, which filters on
+`fecha_de_firma` alone. **`incremental_where` — the `OR ultima_actualizacion`
+predicate, written specifically for this — was dead code. Never called.**
+
+A contract signed in 2020 and edited yesterday was never re-fetched. `secop_raw`
+kept the stale copy indefinitely.
+
+### Measured before fixing
+
+    curl -sG "$B" -H "$T" \
+      --data-urlencode '$select=count(1) as n' \
+      --data-urlencode "\$where=ultima_actualizacion >= '2026-07-28T00:00:00.000' \
+                        AND fecha_de_firma < '2026-07-01T00:00:00.000'"
+    → 35418
+
+Three possible answers and three different responses were named in advance:
+~0 → delete the dead code; thousands → add a window; millions → the publisher
+stamps the column on every republish, making it useless as a change signal.
+**Middle case.** Fixing it does not mean re-downloading the dataset daily.
+
+### The fix
+
+`socrata.py` — `incremental_where` replaced by:
+
+    @staticmethod
+    def edits_where(since: date, before: date) -> str:
+        return (f"ultima_actualizacion >= '{since.isoformat()}T00:00:00.000' "
+                f"AND fecha_de_firma < '{before.isoformat()}T00:00:00.000'")
+
+`extract.py` — windows now carry their own predicate. The tuple changed from
+`(start, end, label)` to `(label, where)`, so `_run` no longer assumes every
+window is a month of `fecha_de_firma`:
+
+    windows: list[tuple[str, str]]     # (label, where-clause)
+    for label, where in windows:
+        expected = self.socrata.count(where)
+        ... self.socrata.paginate(where) ...
+
+`run_backfill` and `run_incremental` each build their own list.
+`run_incremental` appends one more:
+
+    first_month = date(start.year, start.month, 1)
+    windows.append(("edits", self.socrata.edits_where(start, first_month)))
+
+**No overlap by construction.** `fecha_de_firma < first_month` is the exact
+complement of the month windows' range, so a row cannot land in both.
+
+### Verified
+
+    window 2026-07: 106840 rows
+    window 2026-08:   1906 rows
+    window edits:    35418 rows   -> window=edits.jsonl.gz (10.2 MB)
+    loaded 144164 rows
+
+106,840 + 1,906 + 35,418 = 144,164. The edits window matched the pre-flight
+count exactly, which is what confirms the boundary is right.
+
+### Ceiling, stated rather than hidden
+
+`ultima_actualizacion` is **42% null**. No change-detection scheme built on it
+can ever see more than 58% of contracts. This is a property of the source, not
+of the pipeline. README limitation, not a TODO.
+
+### Downstream check — dedup already handles it
+
+`stg_contratos` deduplicates with:
+
+    qualify row_number() over (
+        partition by id_contrato
+        order by ingestion_date desc, extracted_at desc
+    ) = 1
+
+`ingestion_date desc` picks the newest copy, so an edited contract's new version
+wins over the backfilled one. **No dbt change was needed** — checked rather than
+assumed, because the fix would have been invisible downstream if the ordering
+had been arbitrary.
+
+---
+
+## 4. Finding #3 — the `.env` Socrata token was wrong
+
+    echo "length: ${#SOCRATA_APP_TOKEN}"   # from .env         → 39
+    gcloud secrets versions access latest --secret=socrata-app-token → 25
+
+Socrata tokens are 25 characters. The `.env` value produced
+`permission_denied: Invalid app_token specified`.
+
+`config.resolve_token()` checks `socrata_app_token` **before** Secret Manager,
+so every local `uv run secop-elt` had been sending a bad token. The container
+was unaffected — `.dockerignore` excludes `.env`, so it fell through to Secret
+Manager.
+
+**The container was more correct than the laptop.** Resolution: delete the token
+line from `.env` entirely and let Secret Manager be the only source.
+
+---
+
+## 5. `env_prefix="SECOP_"` — decided and applied
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        env_prefix="SECOP_",
+        extra="ignore",
+    )
+
+Originally justified as collision avoidance. That argument is weak — the DAG
+passes `DockerOperator` an explicit `environment={}` dict rather than inheriting
+Airflow's environment wholesale.
+
+**The real argument is §14.5.3.** `extra="ignore"` is correct and permanent: a
+container must tolerate environment it does not own. That makes every misspelled
+setting silently discarded, forever, with no way to `print(settings)` from
+inside a container. A prefix makes the app's variables visibly namespaced, so a
+typo is catchable by eye in the DAG file instead of at runtime.
+
+Not affected: `GOOGLE_APPLICATION_CREDENTIALS` and `GOOGLE_CLOUD_PROJECT`, which
+are read by Google's libraries, not by pydantic.
+
+Verification is the `credentials:` log line, again. `impersonating ...` means the
+prefix took; `ADC direct` would mean it did not and the run is Owner.
+
+---
+
+## 6. dbt image — built, verified
+
+`dbt/Dockerfile`, same shape as the extractor with three differences:
+
+1. **No second `uv sync`.** `dbt/` has no `[build-system]` and is not an
+   installable package. `dbt` comes straight from the venv.
+2. **The SQL ships.** `models/`, `macros/`, `tests/`, `dbt_project.yml`,
+   `profiles.yml` are all read at runtime.
+3. **`dbt deps` runs at build time**, in its own layer above the venv and below
+   the models — so editing a model does not re-download `dbt_utils`.
+
+`ENV DBT_PROFILES_DIR=/dbt` is baked in, retiring the per-session
+`export DBT_PROFILES_DIR=$(pwd)`.
+
+`dbt/.dockerignore`: `target/`, `dbt_packages/`, `logs/`, `.venv/`,
+`__pycache__/`, `.DS_Store`. All regenerable.
+
+### `dbt debug` — one failed check, accepted
+
+    Connection test: [OK connection ok]
+    1 check failed:
+    Error from git --help: Could not find command ... "git"
+
+`python:3.12-slim` has no git. **Cosmetic here:** `dbt_utils` comes from the dbt
+Hub as a tarball, not a git clone, so `dbt deps` and `dbt build` both work.
+Revisit only if `packages.yml` ever gains a git-sourced package.
+
+Connection line confirms impersonation survived containerisation:
+`impersonate_service_account: sa-secop-dbt@secop2-project.iam.gserviceaccount.com`
+
+### `dbt build` in the container
+
+    Found 6 models, 44 data tests, 1 source, 681 macros
+    stg_contratos          CREATE TABLE (5.5m rows, 5.0 GiB) in 11.78s
+    dim_entidad            CREATE TABLE (5.6k rows, 662.9 MiB) in 4.11s
+    dim_proveedor          CREATE TABLE (1.2m rows, 316.8 MiB) in 5.84s
+    fct_contratos          CREATE TABLE (5.5m rows, 1.3 GiB) in 7.04s
+    agg_entidad_ejecucion  CREATE TABLE (3.5k rows, 403.0 MiB) in 4.51s
+    agg_entidad_modalidad  CREATE TABLE (55.1k rows, 539.0 MiB) in 5.61s
+
+    Done. PASS=49 WARN=1 ERROR=0 SKIP=0 TOTAL=50   (56.81s)
+
+Identical to the local result. The single WARN is the intentional one:
+419 rows where `valor_pagado / valor_del_contrato > 1.5`.
+
+`agg_entidad_ejecucion` is now built, closing the three tests that §10D carried
+as outstanding. **Project total: 6 models, 44 data tests, one intentional
+warning.**
+
+---
+
+## 7. Corrections #29–#30 (Claude's, this session)
+
+29. Predicted the ADC bind mount would fail on a uid mismatch — host file mode
+    0600 owned by uid 501, container user uid 1000. It read fine on the first
+    attempt; Docker Desktop's file sharing layer maps ownership for bind mounts.
+    Flagged as "I don't know which way this lands," which was the right framing,
+    but it still cost a paragraph on a non-problem.
+30. Recommended installing `git` into the dbt image to clear a cosmetic
+    `dbt debug` check. `apt-get` could not reach `deb.debian.org` from the build
+    container — three retries, **eight minutes**, then `exit code 100`. Reverted.
+    The failure was environmental, but the recommendation was the error:
+    a change with no functional payoff should not have been proposed at all.
+
+Running pattern from #26–#30: five of the last twelve calls wrong, still skewed
+toward predicting breakage. #30 adds a second failure mode — proposing cosmetic
+changes to a working system.
+
+---
+
+## 8. New open item — the 90-day partition expiry will truncate staging
+
+`secop_raw` carries `defaultPartitionExpirationMs = 7776000000` (90 days),
+correctly partitioned on `ingestion_date`.
+
+The backfill landed 5.4M rows in **one** `ingestion_date` partition. Around
+**late October 2026** that partition expires and is deleted.
+
+`stg_contratos` is a full-rebuild table reading from `secop_raw`. The next
+`dbt build` after that date produces a staging table containing only the last
+90 days of *ingested* contracts, and the marts follow. No error. A much smaller
+number, silently.
+
+Same failure class as the future-watermark bug and the partition-expiry trap
+from §2: succeeds loudly, destroys correctness quietly.
+
+| Option | Cost |
+|---|---|
+| Remove expiry on `secop_raw` | Storage grows without bound, ~5 GB/month |
+| Make `stg_contratos` incremental | Staging becomes the durable copy, raw becomes a true landing zone. The standard answer and the strongest interview signal |
+| Longer expiry (e.g. 400 days) | Buys time, does not solve it |
+
+**Decision: option 2, but not now.** ~85 days of runway. Airflow first, then
+this, then the dashboard. Recorded rather than acted on, deliberately.
+
+---
+
+## 9. Commits
+
+    07c3f8d  feat: containerise extractor and dbt, add edits window
+             (Dockerfiles, .dockerignores, IncompleteRead retry, edits
+              window, env_prefix SECOP_)
+    ...      fix(dbt): drop git install from image, unavailable at build time
+
+One commit for the containerisation rather than five: the retry and the edits
+window were both found *by* containerising, and splitting them would tell a
+less honest story than the one that actually happened.
+
+---
+
+## 10. Commands — this session
+
+Extractor:
+
+    cd ~/dev/secop2-elt
+    docker build -t secop-extractor:0.1.0 .
+    docker run --rm secop-extractor:0.1.0 --help
+    docker run --rm \
+      -v "$HOME/.config/gcloud/application_default_credentials.json:/tmp/adc.json:ro" \
+      -e GOOGLE_APPLICATION_CREDENTIALS=/tmp/adc.json \
+      -e GOOGLE_CLOUD_PROJECT=secop2-project \
+      -e SECOP_IMPERSONATE_SERVICE_ACCOUNT=sa-secop-pipeline@secop2-project.iam.gserviceaccount.com \
+      secop-extractor:0.1.0 incremental
+
+dbt:
+
+    cd ~/dev/secop2-elt/dbt
+    docker build -t secop-dbt:0.1.0 .
+    docker run --rm secop-dbt:0.1.0 --version
+    docker run --rm \
+      -v "$HOME/.config/gcloud/application_default_credentials.json:/tmp/adc.json:ro" \
+      -e GOOGLE_APPLICATION_CREDENTIALS=/tmp/adc.json \
+      -e GOOGLE_CLOUD_PROJECT=secop2-project \
+      secop-dbt:0.1.0 debug        # then: build
+
+Token, from the source of truth rather than `.env`:
+
+    export SOCRATA_APP_TOKEN=$(gcloud secrets versions access latest \
+      --secret=socrata-app-token --project=secop2-project \
+      --impersonate-service-account=sa-secop-pipeline@secop2-project.iam.gserviceaccount.com)
+
+`GOOGLE_CLOUD_PROJECT` is not read by pydantic — it silences
+`google.auth._default: No project ID could be determined`. Functionally inert
+(every client passes `project=` explicitly) but a run should produce zero
+WARNING lines so that a WARNING means something.
+
+---
+
+## 11. Open items — start of next session
+
+**Immediate, in order:**
+
+1. **The DAG.** `airflow/dags/secop_daily.py`. Two `DockerOperator` tasks,
+   `extract_incremental >> dbt_build`. Everything about it is already decided in
+   §14.2: `catchup=False`, `max_active_runs=1`, schedule 11:00 UTC,
+   `execution_timeout` set, retries only for transient failures,
+   `force_pull=False` so the local image tags are used.
+   Reminder from §14.6: every mount path in the DAG is a **host** path, resolved
+   by the host daemon. The extractor task mounts `HOST_ADC_PATH` read-only and
+   sets `SECOP_IMPERSONATE_SERVICE_ACCOUNT`; the dbt task mounts the same file
+   and needs no prefix, since `profiles.yml` handles its own impersonation.
+2. Trigger the DAG manually from the UI. Confirm both tasks green and the row
+   counts match a by-hand run.
+3. README lines owed — the list in §14.8 plus, from this session: the
+   `ultima_actualizacion` 42%-null ceiling, the idempotency table from §1, and
+   the partition-expiry item from §8 as a known limitation with a stated plan.
+
+**Then:**
+
+4. `stg_contratos` → incremental materialisation (§8). Before late October.
+5. FastAPI on Cloud Run, reading `secop_marts` as `sa-secop-dashboard`.
+6. Next.js on Vercel.
+
+**Decisions still open:**
+
+- **Apple Silicon / platform.** Unchanged from §14.8. Local builds are
+  `linux/arm64`, correct for local `DockerOperator`. Anything on GCP compute
+  needs `--platform linux/amd64`, or the failure is an `exec format error` that
+  reads like a corrupt image. README note required.
+- **A `Makefile`.** Third time this project has hit "re-export the token / the
+  profiles dir every session." Not before the DAG.
+- **Push images to Artifact Registry.** Not needed while `DockerOperator` runs
+  against the local daemon. Becomes required the moment anything runs on GCP
+  compute — and that is where the `--platform` note above bites.
+
+---
+
+## 12. Sequence
+
+    [done]   Terraform
+    [done]   Python extractor + full backfill
+    [done]   dbt — 6 models, 44 tests
+    [done]   Airflow stack running in Docker
+    [done]   Extractor image — built, idempotent, edits window verified
+    [done]   dbt image — built, PASS=49 WARN=1 in the container
+    [here]   The DAG
+    [next]   stg_contratos incremental (before late October)
+    [then]   FastAPI on Cloud Run
+    [then]   Next.js on Vercel
+
+---
+
+***Sibling container** — a container started by `DockerOperator` through the
+host's Docker daemon. It is not nested inside Airflow, so every path it mounts
+is a host path.*
+
+## 16. Glossary
 
 | Term | Plain meaning |
 |---|---|

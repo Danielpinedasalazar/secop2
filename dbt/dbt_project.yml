@@ -25,7 +25,7 @@ models:
   secop2:
     staging:
       +schema: secop_staging
-      # Views cost nothing to store and always reflect current raw. Staging is
+      # staging is a table because the marts read it repeatedly and a view would re-scan the 5 GiB JSON payload each time.
       # thin (casting, trimming, nulling bad dates) so the compute is trivial.
       # If a staging model becomes expensive we promote it to a table then.
       +materialized: table
