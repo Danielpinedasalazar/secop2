@@ -1,0 +1,10 @@
+.git/
+.venv/
+**/.venv/
+**/__pycache__/
+**/.pytest_cache/
+.env
+.DS_Store
+tests/
+*.log
+PROJECT_NOTES.md

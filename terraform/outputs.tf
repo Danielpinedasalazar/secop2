@@ -19,5 +19,10 @@ output "service_accounts" {
 
 output "artifact_registry" {
   description = "Image prefix. Tag images as <this>/<name>:<tag>."
-  value       = "${google_artifact_registry_repository.images.location}-docker.pkg.dev/${var.project_id}/${google_artifact_registry_repository.images.repository_id}"
+  value       = local.artifact_registry
+}
+
+output "api_url" {
+  description = "Public base URL of the read API."
+  value       = google_cloud_run_v2_service.api.uri
 }

@@ -8,7 +8,8 @@ resource "google_project_service" "apis" {
     "secretmanager.googleapis.com",
     "iam.googleapis.com",
     "iamcredentials.googleapis.com", # required for SA impersonation
-    "run.googleapis.com",            # dashboard, later
+    "run.googleapis.com",            # the read API
+    "serviceusage.googleapis.com",   # required to set the quota overrides
   ])
 
   service = each.value # for a set, each.key == each.value

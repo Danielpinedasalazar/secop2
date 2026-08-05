@@ -1,0 +1,37 @@
+[project]
+name = "secop2-api"
+version = "0.1.0"
+description = "Read API over the SECOP II marts"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.121.0",
+    "uvicorn[standard]>=0.41.0",
+    # [pandas] pulls pandas, pyarrow and db-dtypes. Needed for
+    # QueryJob.to_dataframe(); see the NUMERIC note in warehouse.py.
+    "google-cloud-bigquery[pandas]>=3.42.2",
+    "pydantic>=2.13.4",
+    "pydantic-settings>=2.14.2",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.4.0",
+    # FastAPI's TestClient is an httpx transport, not a server.
+    "httpx>=0.28.1",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/secop_api"]
+
+[project.scripts]
+# Cloud Run injects $PORT. An exec-form ENTRYPOINT cannot expand it, and a
+# shell-form one spawns a shell that swallows SIGTERM, so the container stops
+# draining cleanly. A console script that reads the env itself avoids both.
+secop-api = "secop_api.__main__:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
