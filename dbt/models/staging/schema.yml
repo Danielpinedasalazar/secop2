@@ -7,6 +7,12 @@ models:
       identifiers cast to STRING, impossible dates nulled, categories
       normalised, deduplicated on id_contrato keeping the latest ingestion.
 
+      Incremental (merge on id_contrato), and NOT reproducible from secop_raw.
+      Raw expires partitions after 90 days and the backfill landed 5,457,450
+      rows in one of them, so this table is the durable copy of the history:
+      97.3% of its rows exist nowhere else after 2026-10-26. --full-refresh is
+      guarded behind an explicit var for that reason.
+
     # --- model-level test ----------------------------------------------------
     # Asserts the NIT normalisation actually fired. Error, not warn: if the
     # truncation silently stopped working, every mart would be built on

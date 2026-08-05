@@ -10,6 +10,27 @@ vars:
     - 'Contratación Directa (con ofertas)'
   estados_finalizados: ['Cerrado', 'Terminado']
 
+  # --- stg_contratos incremental -------------------------------------------
+  # Days re-read on top of staging's own max(ingestion_date). Covers a run that
+  # died partway through loading a partition. Overlap costs one extra partition
+  # scan and the merge is idempotent, so it is the cheap side of the trade.
+  dias_solape_ingesta: 3
+
+  # Window the overlap reconciliation test checks. Not 90: scanning every live
+  # raw partition on every build would cost ~9.5 GiB and undo the saving.
+  dias_reconciliacion: 7
+
+  # Floor for assert_staging_retains_history. 309,176 pre-2020 contracts exist
+  # today and the number cannot shrink under correct operation; a truncating
+  # rebuild would drop it to ~100.
+  piso_historico: 250000
+
+  # Deliberately NOT set here. --full-refresh on stg_contratos rebuilds the
+  # durable copy from a 90-day landing zone, so the model raises a compiler
+  # error unless this is passed explicitly on the command line:
+  #   dbt build --full-refresh --vars 'permitir_full_refresh: true'
+  # permitir_full_refresh: false
+
 model-paths: ["models"]
 macro-paths: ["macros"]
 test-paths: ["tests"]
@@ -25,9 +46,13 @@ models:
   secop2:
     staging:
       +schema: secop_staging
-      # staging is a table because the marts read it repeatedly and a view would re-scan the 5 GiB JSON payload each time.
-      # thin (casting, trimming, nulling bad dates) so the compute is trivial.
-      # If a staging model becomes expensive we promote it to a table then.
+      # Default for staging models: a table, because the marts read them
+      # repeatedly and a view would re-scan the 9.5 GiB JSON payload each time.
+      #
+      # stg_contratos overrides this to `incremental` in the model itself. That
+      # is not a performance choice: secop_raw expires partitions after 90 days
+      # and the backfill sits in one of them, so staging has to become the
+      # durable copy rather than a derived one. See the model header.
       +materialized: table
 
     marts:

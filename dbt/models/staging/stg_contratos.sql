@@ -1,8 +1,11 @@
 {{
     config(
-        materialized='table',
+        materialized='incremental',
+        incremental_strategy='merge',
+        unique_key='id_contrato',
         partition_by={'field': 'fecha_de_firma', 'data_type': 'date', 'granularity': 'month'},
         cluster_by=['departamento', 'tipo_de_contrato', 'nombre_entidad'],
+        on_schema_change='append_new_columns',
     )
 }}
 
@@ -14,7 +17,60 @@
   - nulls out impossible dates (source contains year 19 and year 8201)
   - normalises the casing the publisher is inconsistent about
   - deduplicates on id_contrato, keeping the most recently ingested row
+
+  THIS TABLE IS THE DURABLE COPY OF THE HISTORY. It is not disposable and it
+  is not reproducible from raw.
+
+  secop_raw carries a 90-day partition expiry, and the backfill landed
+  5,457,450 rows in a SINGLE ingestion_date partition (2026-07-28) which is
+  deleted on 2026-10-26. Measured 2026-08-05: 5,337,773 of staging's 5,485,670
+  rows -- 97.3% -- trace to that one partition. Rebuilding this model from raw
+  after that date yields roughly 148k rows instead of 5.5M, with no error
+  anywhere, and every mart follows it down.
+
+  That is why the materialisation is incremental rather than table, and why
+  the full-refresh guard below exists.
+
+  ON THE MERGE. The qualify at the bottom used to rank across the whole of
+  raw. Incrementally it only sees the batch, so it can no longer outrank a row
+  already in staging -- that job moves to the merge on id_contrato. The two
+  are doing different halves of the same dedup: qualify collapses duplicates
+  WITHIN the batch, merge replaces the version already stored. 146,283
+  contracts currently appear in more than one ingestion partition, so this
+  path is the normal case, not an edge.
+
+  Assumption, stated rather than defended: ingestion moves forward. A batch
+  row for a given id_contrato is never OLDER than the row it replaces, because
+  the extractor is watermark-driven and re-fetched edits land in a new
+  ingestion_date. Loading an old partition after a newer one would overwrite
+  newer data with older; nothing in the pipeline does that today.
+
+  ON on_schema_change. `fail` is the safer setting on an ordinary model and
+  the wrong one here. Adding a column to a model configured `fail` is resolved
+  by a --full-refresh -- which, on this table after 2026-10-26, means throwing
+  away 97.3% of the history to add a column. The safe-looking setting routes
+  every future schema change straight into the destructive operation.
+
+  `append_new_columns` makes additive evolution possible without a rebuild.
+  Historical rows carry NULL for a newly added column, which is the truthful
+  answer: raw no longer holds the JSON needed to populate them. Column
+  REMOVAL still requires a deliberate act rather than happening silently,
+  which is the part `fail` was actually protecting.
 */
+
+{% if flags.FULL_REFRESH and not var('permitir_full_refresh', false) %}
+  {{ exceptions.raise_compiler_error(
+      "stg_contratos es la copia durable del historico y --full-refresh la "
+      ~ "reconstruye desde secop_raw, que solo conserva 90 dias. Ejecutarlo "
+      ~ "despues del 2026-10-26 reduce staging de 5.5M filas a ~148k sin "
+      ~ "ningun error. Si de verdad quieres reconstruir, verifica primero que "
+      ~ "la particion del backfill sigue viva:\n\n"
+      ~ "    select partition_id, total_rows from "
+      ~ "`secop2-project.secop_raw.INFORMATION_SCHEMA.PARTITIONS` "
+      ~ "where table_name = 'contratos';\n\n"
+      ~ "y luego pasa --vars 'permitir_full_refresh: true'."
+  ) }}
+{% endif %}
 
 with source as (
 
@@ -23,7 +79,15 @@ with source as (
     -- require_partition_filter = True, so an unfiltered scan is rejected.
     select *
     from {{ source('secop_raw', 'contratos') }}
+
+    {% if is_incremental() %}
+    -- Resolved to a literal at compile time so BigQuery can prune the
+    -- partitions. See the ventana_ingesta macro for why it is not a subquery
+    -- and not current_date() - N.
+    where ingestion_date >= date '{{ ventana_ingesta(var("dias_solape_ingesta", 3)) }}'
+    {% else %}
     where ingestion_date >= '2015-01-01'
+    {% endif %}
 
 ),
 
@@ -193,11 +257,15 @@ cleaned as (
 
 select * from cleaned
 
--- Deduplication. Two independent causes:
+-- Deduplication, WITHIN THE BATCH. Two independent causes:
 --   1. 309 byte-identical duplicate pairs at source
---   2. once incrementals run, a contract appears once per ingestion_date
+--   2. a contract appears once per ingestion_date, and the overlap window
+--      deliberately re-reads several of them
 -- ingestion_date DESC handles (2); extracted_at DESC breaks same-day ties;
 -- (1) resolves arbitrarily, which is correct because the rows are identical.
+--
+-- Across batches this cannot see the row already in staging -- the merge on
+-- unique_key='id_contrato' does that half. See the header.
 qualify row_number() over (
     partition by id_contrato
     order by ingestion_date desc, extracted_at desc
