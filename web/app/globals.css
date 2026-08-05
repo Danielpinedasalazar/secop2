@@ -1,0 +1,131 @@
+@import "tailwindcss";
+
+/**
+ * Design tokens.
+ *
+ * Namespaced (`brand-*` rather than `blue-*`) instead of overriding Tailwind's
+ * own ramp. Overriding would leave the shades this palette does not define --
+ * 200, 400, 950 -- sitting at Tailwind's defaults, and a half-replaced ramp
+ * produces two different blues in the same component with nothing in the diff
+ * to explain it.
+ */
+@theme {
+  /* Deep institutional blue. Navigation, primary actions, the main data series. */
+  --color-brand-50: #f0f5fd;
+  --color-brand-100: #dbe7fa;
+  --color-brand-300: #7fa8ee;
+  --color-brand-500: #1c6fe3;
+  --color-brand-600: #0a4fbf;
+  --color-brand-700: #003893;
+  --color-brand-800: #002d73;
+  --color-brand-900: #001e4d;
+
+  /*
+   * Flag yellow. Fails contrast on white as text or as a fill, so it is
+   * permitted in exactly three places: the logo mark, the active-nav rail, and
+   * the national baseline reference line. The -fg/-bg pair is the only way to
+   * put it near type.
+   */
+  --color-accent: #fcd116;
+  --color-accent-fg: #8a6d00;
+  --color-accent-bg: #fef6d3;
+
+  /* Semantic only. Never decorative. */
+  --color-negative: #ce1126;
+  --color-negative-bg: #fce9eb;
+  --color-positive: #0e7c55;
+  --color-positive-bg: #e3f5ec;
+
+  /* Cool grey ramp. */
+  --color-page: #f8fafc;
+  --color-surface: #ffffff;
+  --color-hairline: #e2e8f0;
+  /*
+   * Secondary text.
+   *
+   * Not the #64748B this started as. That value clears 4.5:1 on white (4.76)
+   * and on the page grey (4.55), which is why it survived a palette check -- and
+   * fails on FIVE of the seven surfaces this system actually puts secondary text
+   * on: 4.35 on brand-50, 4.34 on the unreported tint, 4.38 on accent-bg, 4.20
+   * on positive-bg, 4.08 on negative-bg. Each one was found separately, by
+   * sweeping rendered text nodes, before it was clear the token was the problem
+   * rather than the call site.
+   *
+   * #5B6980 is the lightest step that clears 4.5:1 on all seven with headroom
+   * (worst case 4.76, on the negative tint), so secondary text is now correct
+   * wherever it is placed rather than correct where it happened to be checked.
+   */
+  --color-muted: #5b6980;
+  /* For when secondary text needs more weight than "not primary". */
+  --color-muted-strong: #475569;
+  --color-ink: #0f172a;
+
+  /*
+   * "Not reported". Never used for a real category, and never rendered without
+   * the hatch -- grey alone reads as "low", which is the one thing a null must
+   * not look like.
+   */
+  --color-unreported: #94a3b8;
+  --color-unreported-bg: #f1f5f9;
+
+  --radius-card: 12px;
+  --radius-control: 10px;
+
+  --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.06);
+
+  --text-title: 30px;
+  --text-title--line-height: 36px;
+  --text-metric: 28px;
+  --text-metric--line-height: 34px;
+  --text-section: 16px;
+  --text-section--line-height: 24px;
+  --text-body: 14px;
+  --text-body--line-height: 20px;
+  --text-caption: 12px;
+  --text-caption--line-height: 16px;
+
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+}
+
+/**
+ * The 45-degree hatch, defined once.
+ *
+ * The CSS half of the "not reported" token; the SVG <pattern> half lives in
+ * components/HatchPattern.tsx and must stay visually identical to it. Colour is
+ * never the sole carrier here -- a viewer with any form of colour blindness, or
+ * a printed page, still sees texture where a value is missing.
+ */
+.hatch {
+  background-color: var(--color-unreported-bg);
+  background-image: repeating-linear-gradient(
+    45deg,
+    var(--color-unreported) 0,
+    var(--color-unreported) 2px,
+    transparent 2px,
+    transparent 6px
+  );
+}
+
+/**
+ * Tabular figures.
+ *
+ * Not cosmetic: in a ranked table, proportional digits put the 1s and the 7s of
+ * adjacent rows in different columns, and comparing two numbers by eye stops
+ * working. Applied to every numeric cell and metric value.
+ */
+.tnum {
+  font-feature-settings: "tnum" 1;
+  font-variant-numeric: tabular-nums;
+}
+
+body {
+  background: var(--color-page);
+  color: var(--color-ink);
+}
+
+/* Visible focus on every interactive element, keyboard or not. */
+:focus-visible {
+  outline: 2px solid var(--color-brand-600);
+  outline-offset: 2px;
+  border-radius: 3px;
+}

@@ -4394,6 +4394,8 @@ on the same day.
 | Partition | `$20260804` | `$20260804` |
 | Watermark after | 2026-08-04 | 2026-08-04 |
 
+Pre-edits-window build. Post-fix the same run loads 144,164 rows — see §16.9 for the same table reproduced under Airflow.
+
 ---
 
 ## 2. Finding #1 — `IncompleteRead` slips past urllib3's Retry
@@ -4773,7 +4775,393 @@ WARNING lines so that a WARNING means something.
 host's Docker daemon. It is not nested inside Airflow, so every path it mounts
 is a host path.*
 
-## 16. Glossary
+
+# 16. Session — the Airflow DAG
+ 
+Date: 2026-08-04
+ 
+The DAG was the last item in the orchestration phase. It is 110 lines and
+contains no logic, which is the point: everything hard already lives inside the
+two container images. The value of the session was three findings that only
+surfaced by running it.
+ 
+---
+ 
+## 1. `airflow/dags/secop_daily.py` — shape as built
+ 
+Two `DockerOperator` tasks, `extract_incremental >> dbt_build`. Everything from
+§14.2 held. What the file adds beyond that design:
+ 
+| Setting | Value | Reason |
+|---|---|---|
+| `mount_tmp_dir` | `False` | **Mandatory under DooD.** See §16.2 |
+| `docker_url` | `unix://var/run/docker.sock` | The provider's own default literal, stated explicitly |
+| `auto_remove` | `"force"` | Matches `docker run --rm` from the by-hand runs. `"success"` would keep failed containers for inspection — unnecessary, the operator streams container stdout into the task log |
+| `force_pull` | `False` | Local image tags, no registry in the loop |
+| `dagrun_timeout` | 2 hours | New. With `max_active_runs=1`, one hung run blocks every future run indefinitely. `execution_timeout` caps a task; this caps the run |
+| `execution_timeout` | 45 min / 20 min | Extract needs headroom for the §15.2 body-level retry ladder |
+| `retries` | 2 / 1 | Asymmetric. See §16.10, correction #32 |
+ 
+Module-level env vars pass through a `_require()` guard that raises at
+DAG-parse time on empty values or on an uninterpolated `$`. An import error is
+loud and visible in the UI; a bad mount path is a confusing runtime failure
+several minutes in.
+ 
+`mounts` is constructed per-task rather than shared, so two operators never
+alias one `Mount` object.
+ 
+---
+ 
+## 2. The second DooD trap — `mount_tmp_dir`
+ 
+§14.6 established that every mount path in the DAG is a **host** path. The
+consequence not previously written down:
+ 
+`DockerOperator` defaults to `mount_tmp_dir=True`. It creates a temp directory
+**inside the Airflow container** and asks the host daemon to bind-mount it into
+the child. The host has no such path. The mount fails, or silently produces an
+empty directory.
+ 
+`mount_tmp_dir=False` is a hard requirement of Docker-outside-of-Docker, not a
+tuning knob.
+ 
+---
+ 
+## 3. Airflow 3.3.0 — behaviours confirmed by running it
+ 
+Recorded because most Airflow material online targets 2.x.
+ 
+| Behaviour | Confirmed |
+|---|---|
+| `from airflow.sdk import DAG` | Works. `airflow.sdk` is the 3.x public interface |
+| Who parses DAG files | **`airflow-dag-processor`**, not the scheduler. Its environment is the one `os.environ` reads |
+| Serialisation | The parsed DAG is written to the metadata DB. `image`, `environment`, `mounts` are frozen at parse time — editing `.env` does nothing until `docker compose up -d`. `restart` reuses the old environment |
+| Pass condition | `airflow dags list-import-errors` → `No data found` |
+| DAG versioning | Runs are tagged `v1`, `v2`. Editing the file bumped the version, so a run is provably against known code |
+| `catchup=False` on unpause | Still creates **one** run for the most recent interval. It suppresses backfill, not the current interval |
+| Manual runs | Carry `logical_date=None`, `data_interval_start/end=None`. Airflow 3 made these nullable — a hand-triggered run owns no time slice, it owns "now" |
+| UI timezone | Renders local (COT, UTC−5) while cron is evaluated in UTC. `0 11 * * *` displays as a 06:00 next-run |
+ 
+That `logical_date=None` case is worth keeping: it is the position this pipeline
+takes for *every* run. Airflow 3 arriving at the same conclusion for manual runs
+is a useful thing to point at when defending §14.2.4.
+ 
+---
+ 
+## 4. Correction #31 — the unpause misread
+ 
+`airflow dags unpause secop_daily` printed:
+ 
+    dag_id      | is_paused
+    secop_daily | True
+ 
+Read as a failure and a fix was prescribed. **The command reports the state
+before the change.** The unpause had worked. Proof was in the timestamps: the
+scheduled run's `extract_incremental` started the same second the command ran,
+and a paused DAG cannot start tasks.
+ 
+Cost: one wasted exchange. Failure mode is the familiar one — reading an
+unexpected value as breakage instead of checking what the output means.
+ 
+---
+ 
+## 5. `max_active_runs=1` proved itself, unforced
+ 
+Two runs existed at once: the scheduled 11:00 UTC run created on unpause, and a
+manual trigger issued 20 seconds later.
+ 
+    scheduled  dbt_build            ends   13:43:07
+    manual     extract_incremental  starts 13:43:09
+ 
+Two seconds. The manual run sat queued through the entire scheduled run. This
+was not arranged — it happened because the DAG was unpaused and triggered in
+quick succession, and it is the first evidence that the structural constraint
+from §14.2.4 does what it claims under a real race.
+ 
+---
+ 
+## 6. Finding — SSL break on a BigQuery metadata GET
+ 
+The first scheduled `dbt_build` failed at 1m03s:
+ 
+    [ERROR]: Unhandled error while executing
+    HTTPSConnectionPool(host='bigquery.googleapis.com', port=443):
+      Max retries exceeded with url:
+      /bigquery/v2/projects/secop2-project/datasets/secop_marts/tables/dim_proveedor
+      (Caused by SSLError(SSLEOFError(8, '[SSL: UNEXPECTED_EOF_WHILE_READING]
+       EOF occurred in violation of protocol')))
+ 
+    Done. PASS=44 WARN=1 ERROR=1 SKIP=4 TOTAL=50
+ 
+The TCP connection died mid-request. Three models were running concurrently
+under `threads: 4`; `dim_proveedor` happened to hold the broken socket. Nothing
+about that model is special — the same run succeeded six minutes later.
+ 
+**Same family as §15.2's `IncompleteRead`:** a connection that dies *after* the
+request has been handed off, slipping past a retry layer that only covers
+connect-time failures. Second occurrence in this project, second different
+library. This is a pattern worth a README line, not an incident.
+ 
+### Fix, two layers
+ 
+1. `profiles.yml` → `job_retries: 3`. Retries the individual failing BigQuery
+   operation. **Partial fix at best:** the default was already `1` and did not
+   help, because the failure was a metadata `GET` before a job existed.
+2. `secop_daily.py` → `dbt_build` `retries=1`. The load-bearing change.
+Cost of layer 2 when it fires: one extra full build, ~8 GiB scanned. At one
+build per day that is ~240 GiB/month against a 1 TB free tier. The retry is not
+what will exhaust the budget.
+ 
+---
+ 
+## 7. Limitation — a failed `dbt build` leaves the marts partially updated
+ 
+The failure above was *partial*. `fct_contratos`, `agg_entidad_ejecucion` and
+`agg_entidad_modalidad` all rebuilt with fresh data. `dim_proveedor` did not.
+`secop_marts` sat internally inconsistent for six minutes.
+ 
+dbt was honest about it: the `relationships` test between `fct_contratos` and
+`dim_proveedor` came back `SKIP`, not `PASS`. No false green. But there is no
+cross-model transaction, and once the dashboard reads these tables that window
+is user-visible.
+ 
+README limitation with a stated consequence, not a TODO.
+ 
+---
+ 
+## 8. Finding — duplicate YAML key, silently overridden
+ 
+`job_retries: 3` was added to `profiles.yml` and `dbt debug` still reported
+`job_retries: 1`. Two `job_retries` keys existed in the same mapping — the new
+one near `threads`, a pre-existing one at the bottom next to
+`job_execution_timeout_seconds`. YAML does not error on duplicates. Last wins.
+ 
+**Third config layer in this project to fail without erroring:**
+ 
+| Layer | Silent failure |
+|---|---|
+| pydantic-settings | `extra="ignore"` discarded a prefixed env var (§14.5.3) |
+| Docker Compose | `<<:` merges mappings, not sequences — a service `volumes:` list replaces the anchor's (§14.3.2) |
+| YAML itself | Duplicate key, last wins, no warning |
+ 
+Guard if wanted later: `yamllint`'s `duplicate-key` rule is on by default. Not
+adopted — tooling addition, deferred deliberately.
+ 
+Second-order lesson, which cost a cycle: `profiles.yml` is **COPY'd into the dbt
+image at build time**. Editing it on the host changes nothing until a rebuild.
+ 
+---
+ 
+## 9. Verified run
+ 
+`manual__2026-08-04T14:16:21`, DAG version **v2**, duration 6m54s, both tasks on
+try 1.
+ 
+    extract_incremental   loaded 144164 rows (600096150 bytes processed)
+    dbt_build             OK created secop_marts.dim_proveedor
+                            (1.2m rows, 316.8 MiB) in 7.06s
+                          Done. PASS=49 WARN=1 ERROR=0 SKIP=0 TOTAL=50
+ 
+`SKIP=0` is the load-bearing number. It is the direct evidence that nothing was
+silently skipped downstream of a failure, which `PASS`/`ERROR` alone would not
+show.
+ 
+`dim_proveedor` is the model that had never successfully built under Airflow.
+ 
+### Idempotency under Airflow — supersedes the §15.1 table
+ 
+Three runs, same calendar day, same partition:
+ 
+| | 13:37 scheduled | 13:43 manual | 14:16 manual |
+|---|---|---|---|
+| Rows loaded | 144,164 | 144,164 | 144,164 |
+| Bytes processed | 600,096,150 | 600,096,150 | 600,096,150 |
+| Watermark after | 2026-08-04 | 2026-08-04 | 2026-08-04 |
+| Credentials | impersonating | impersonating | impersonating |
+ 
+Byte-identical, not merely row-identical. A stronger artifact than the by-hand
+version, because it was produced by the scheduler rather than by a person typing
+the same command twice.
+ 
+---
+ 
+## 10. Corrections #31–#32 (Claude's, this session)
+ 
+31. Read `airflow dags unpause` printing `is_paused True` as a failed unpause
+    and prescribed a fix. The command reports pre-change state; the unpause had
+    worked. See §16.4.
+32. Argued `retries=0` for `dbt_build` on the grounds that "a dbt failure is
+    almost always a test failure — deterministic, so a retry re-scans BigQuery
+    and fails identically." **The first real `dbt_build` failure was a transient
+    TLS error.** Not a test, not deterministic. The cost side was wrong too: a
+    retry does not hide a genuine test failure, it fails again 60 seconds later
+    and the task is still red. A real risk was priced that does not exist.
+Also in the same session, though not numbered separately: `.env` was left
+carrying `.env.example`'s literal `<repo>` placeholder and `:latest` tags. The
+`_require()` guard checks for `$`, not `<`, so the DAG parsed clean with an
+unusable image name. Caught by inspection before the first run, not by the
+guard.
+ 
+Running pattern #26–#32: still skewed toward predicting breakage, now with a
+second mode — asserting a failure distribution before observing one. #32 is the
+most useful correction in the project so far, because the reasoning was explicit
+enough to be falsified by a single event.
+ 
+---
+ 
+## 11. Commands — this session
+ 
+    cd ~/dev/secop2-elt/airflow
+ 
+    # environment actually reaching the parser
+    docker compose exec airflow-dag-processor env | rg 'HOST_ADC|GCP_PROJECT|_IMAGE'
+ 
+    # parse check + pass condition
+    docker compose exec airflow-dag-processor python /opt/airflow/dags/secop_daily.py
+    docker compose exec airflow-dag-processor airflow dags list-import-errors
+ 
+    # socket survived container recreation
+    docker compose exec airflow-scheduler docker ps -q | head -1
+ 
+    docker compose exec airflow-scheduler airflow dags unpause secop_daily
+    docker compose exec airflow-scheduler airflow dags trigger secop_daily
+ 
+Logs are bind-mounted and readable from the host, which is how the failed run
+was diagnosed after `auto_remove="force"` destroyed the container:
+ 
+    find logs -path '*dbt_build*' -name '*.log' | sort
+    find logs -path '*extract_incremental*' -name '*.log' \
+      | xargs rg 'loaded|watermark|credentials:'
+ 
+`rg` is aliased to `grep` on this machine; `-E` means `--encoding` in ripgrep,
+not extended-regex.
+ 
+---
+ 
+## 12. New open decision — the schedule fires when the laptop is off
+ 
+`0 11 * * *` UTC is **06:00 in Bogotá**. The scheduler lives in Docker Desktop
+on a personal Mac. That is close to the worst available hour: the machine is
+most reliably off exactly then.
+ 
+11:00 UTC was chosen in §12 for margin against the source republish (~08:28 UTC,
+drifting ~25 min between days). Local time was never part of that decision.
+ 
+**What happens on a missed day.** Nothing fires. On next boot, `catchup=False`
+creates one run for the most recent interval, and because the window comes from
+the watermark rather than `data_interval`, that single run re-extracts
+everything missed — one day or five. It self-heals.
+ 
+This is the §14.2.4 trade-off paying out for the first time against a real gap,
+and it is the strongest argument available for the watermark design.
+ 
+| Option | Cost |
+|---|---|
+| Leave at 11:00 UTC | Frequent missed days, each recovered on next boot. Nothing lost, but "did it run" stops being answerable from the UI |
+| Move to 15:00 UTC (10:00 COT) | None identified. Still well after the republish, during hours the machine is on |
+ 
+**Not applied.** Recorded for decision.
+ 
+Two README lines owed regardless:
+ 
+- The pipeline runs only while the host machine is on. Local Airflow is a
+  deliberate cost choice (§ Cloud Composer, $300–400/month idle), and this is
+  what it buys.
+- A missed day is recovered by the next run, not lost — the watermark drives the
+  window, not the schedule.
+---
+ 
+## 13. Open observation — dbt build time variance
+ 
+| Run | `dbt_build` duration |
+|---|---|
+| 13:48 manual (first success) | 1m07s |
+| 14:16 manual (verified run) | ~3m09s |
+ 
+Baseline from §15.6 in-container was 56.81s. The verified run is roughly 3×
+that with identical model and test counts.
+ 
+**Unexplained.** Not investigated, and no cause is being asserted. Recorded so a
+slow run three months from now has a documented baseline to compare against
+rather than a vague memory.
+ 
+---
+ 
+## 14. Open items — start of next session
+ 
+**Immediate:**
+ 
+1. Commit. One commit, `feat(airflow): add secop_daily DAG` — covering
+   `dags/secop_daily.py`, the `profiles.yml` `job_retries` fix, and the stale
+   staging comment in `dbt_project.yml`. The profiles fix belongs in the same
+   commit because the DAG's first real run is what exposed it.
+2. README lines owed — the §14.8 and §15.11 lists, plus from this session:
+   partial marts on failure (§16.7), the connection-dies-after-handoff pattern
+   (§16.6), host-must-be-on and self-healing (§16.12).
+3. Decide the schedule question in §16.12.
+**Then:**
+ 
+4. `stg_contratos` → incremental materialisation (§15.8). Before late October.
+5. FastAPI on Cloud Run, reading `secop_marts` as `sa-secop-dashboard`.
+6. Next.js on Vercel.
+### Why `stg_contratos` incremental was not started today
+ 
+Deliberate, and the reasons are worth keeping because the same argument will
+recur:
+ 
+- **The DAG has never run unattended.** Every run so far was triggered and
+  watched. Changing the model underneath it now means the first unattended
+  failure has two candidate causes — the exact rule applied to the images in
+  §15.11 ("run it by hand until it works, wiring it in before that means every
+  failure has two possible causes").
+- **It is not a materialisation flag.** The dedup
+  `qualify row_number() over (partition by id_contrato ...)` currently ranks
+  across all of raw; incrementally there is nothing for a new version to
+  outrank, so it becomes a `merge` on `unique_key='id_contrato'`.
+- **`assert_staging_reconciles_to_raw` breaks by design** once raw is a 90-day
+  window and staging is the durable copy. It has to be rewritten, not deleted,
+  or the reconciliation signal that caught the 301/309 discrepancy is lost.
+- **Staging stops being disposable.** Today `dbt build` rebuilds it in 11s.
+  After this it holds 2015 contracts that exist nowhere else.
+- **Real sequencing constraint:** the seeding full-refresh must run while raw
+  still holds all 5.4M rows. Before late October. Not before tomorrow.
+Honest counter-argument, recorded: "85 days of runway" is the weakest possible
+reason to defer anything, and runway gets spent. If the dashboard slips and this
+becomes the next session's work, that is fine. What is not fine is starting it
+in the same session as the DAG, with the notes unwritten.
+ 
+**Decisions still open, carried forward:**
+ 
+- **Apple Silicon / platform.** Unchanged. Local builds are `linux/arm64`,
+  correct for local `DockerOperator`. Anything on GCP compute needs
+  `--platform linux/amd64`, or the failure is an `exec format error` that reads
+  like a corrupt image.
+- **A `Makefile`.** Fourth session hitting per-session re-exports. Still not the
+  bottleneck.
+- **Push images to Artifact Registry.** Not needed while `DockerOperator` runs
+  against the local daemon. Required the moment anything runs on GCP compute —
+  and that is where the platform note above bites.
+- **`git` in the dbt image.** `dbt debug` still reports `1 check failed`.
+  Cosmetic; `dbt_utils` comes from the Hub as a tarball. Left alone per
+  correction #30. Worth one README line: `dbt debug` exits non-zero on a check
+  with no functional consequence, which is reason enough not to add it to the
+  DAG as a pre-flight task.
+---
+ 
+## 15. Sequence
+ 
+    [done]   Terraform
+    [done]   Python extractor + full backfill
+    [done]   dbt — 6 models, 44 tests
+    [done]   Airflow stack running in Docker
+    [done]   Extractor image — built, idempotent, edits window verified
+    [done]   dbt image — built, PASS=49 WARN=1 in the container
+    [done]   The DAG — verified end to end, idempotent across three runs
+    [here]   stg_contratos incremental (before late October)
+    [then]   FastAPI on Cloud Run
+    [then]   Next.js on Vercel
+
+## 17. Glossary
 
 | Term | Plain meaning |
 |---|---|
