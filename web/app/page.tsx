@@ -16,10 +16,20 @@ import { formatCount, formatDateTime, formatPercent } from "@/lib/format";
  * with an honest note in place of the live figures.
  */
 export default async function OverviewPage() {
-  const [healthResult, contextResult] = await Promise.allSettled([
-    getHealth(),
-    getCierreAnual({ anio: DEFAULT_DRILLDOWN_YEAR, limit: 1 }),
-  ]);
+  // The year after the one on show is fetched too, so the page can say WHY it
+  // is pinned using that year's live figure rather than a number typed into
+  // the copy. Late value reporting lands over time; a hardcoded "4,1 %" would
+  // quietly become false, which is the failure this whole site is about.
+  const [healthResult, contextResult, nextYearResult] = await Promise.allSettled(
+    [
+      getHealth(),
+      getCierreAnual({ anio: DEFAULT_DRILLDOWN_YEAR, limit: 1 }),
+      getCierreAnual({ anio: DEFAULT_DRILLDOWN_YEAR + 1, limit: 1 }),
+    ],
+  );
+
+  const nextYear =
+    nextYearResult.status === "fulfilled" ? nextYearResult.value.scope : null;
 
   const health =
     healthResult.status === "fulfilled" ? healthResult.value : null;
@@ -212,6 +222,40 @@ export default async function OverviewPage() {
             Observed, not expected. These are the figures each entity&apos;s own
             Nov–Dec share has to be read against — never one against the other,
             since count and value answer different questions.
+          </p>
+          {/*
+            Why this year is named rather than just shown. A reader who sees a
+            fixed year on a live dashboard reasonably wonders whether it is a
+            placeholder -- and the answer is interesting enough to be worth the
+            two lines.
+          */}
+          <p className="mt-2 max-w-prose text-caption text-muted">
+            <span className="font-semibold text-ink">Why {scope.anio}?</span>{" "}
+            It is the most recent year whose values have actually landed.
+            {nextYear ? (
+              <>
+                {" "}
+                {nextYear.anio} currently reports a Nov–Dec value share of{" "}
+                <span className="tnum font-medium text-ink">
+                  {formatPercent(nextYear.share_nacional_valor)}
+                </span>{" "}
+                — late value reporting rather than a real change, and the
+                API&apos;s completeness flag does not catch it, because that
+                year&apos;s <em>contract count</em> share is normal at{" "}
+                <span className="tnum font-medium text-ink">
+                  {formatPercent(nextYear.share_nacional_contratos)}
+                </span>
+                .
+              </>
+            ) : null}{" "}
+            Every year is selectable on{" "}
+            <Link
+              className="font-medium text-brand-700 underline"
+              href={`/cierre-anual?anio=${scope.anio}`}
+            >
+              year-end rush
+            </Link>
+            .
           </p>
         </div>
       ) : null}
