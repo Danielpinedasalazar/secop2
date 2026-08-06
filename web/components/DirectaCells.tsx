@@ -74,7 +74,7 @@ export function DirectaCells({ medida }: { medida: DirectaMedida }) {
           <span className="block text-caption whitespace-nowrap text-muted">
             <span
               aria-hidden="true"
-              className="hatch mr-1 inline-block h-2.5 w-3 rounded-[2px] border border-hairline align-middle"
+              className="hatch mr-1 inline-block h-2.5 w-3 rounded-swatch border border-hairline align-middle"
             />
             {formatCount(medida.contratos_sin_valor)} without value
           </span>

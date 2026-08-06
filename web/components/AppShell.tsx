@@ -33,7 +33,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             {/* Logo mark: the second permitted use of flag yellow. */}
             <span
               aria-hidden="true"
-              className="h-7 w-7 shrink-0 rounded-[6px] bg-accent"
+              className="h-7 w-7 shrink-0 rounded-chip bg-accent"
             />
             <span className="min-w-0">
               <span className="block text-body font-semibold text-white">
@@ -84,6 +84,14 @@ export function AppShell({ children }: { children: ReactNode }) {
  * `lead` states the question. `callout` is the part that says why the obvious
  * reading of it is wrong, and it gets the tinted rail because on these pages
  * that caveat is the actual content.
+ *
+ * Two columns from `lg`, and the reason is measured rather than aesthetic:
+ * every block in here was capped at `max-w-prose` inside a full-width card, so
+ * at 1440px roughly 40 % of the header was empty and the page opened on a band
+ * of white. Prose still gets its measure -- a 100-character line is unreadable
+ * and the cap is right -- but the caveat now uses the space beside it instead
+ * of stacking under it, which also puts the question and its catch on screen
+ * together rather than one below the other.
  */
 export function PageHeader({
   title,
@@ -97,14 +105,27 @@ export function PageHeader({
   children?: ReactNode;
 }) {
   return (
-    <header className="mb-6 rounded-card border border-hairline bg-surface px-6 py-6 shadow-card sm:px-8 sm:py-7">
-      <h1 className="text-title font-semibold text-balance text-ink">{title}</h1>
-      <div className="mt-3 max-w-prose text-section text-muted">{lead}</div>
-      {callout ? (
-        <div className="mt-5 max-w-prose rounded-control border-l-4 border-brand-700 bg-brand-50 px-4 py-3 text-body text-brand-900">
-          {callout}
+    <header className="mb-6 rounded-card border border-hairline bg-surface px-5 py-6 shadow-card sm:px-7 sm:py-7">
+      <div
+        className={
+          callout
+            ? "grid items-start gap-x-8 gap-y-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,24rem)]"
+            : ""
+        }
+      >
+        <div className="min-w-0">
+          <h1 className="text-title font-semibold text-balance text-ink">
+            {title}
+          </h1>
+          <div className="mt-2.5 max-w-prose text-lead text-muted">{lead}</div>
         </div>
-      ) : null}
+
+        {callout ? (
+          <div className="rounded-control border-l-[3px] border-brand-700 bg-brand-50 px-4 py-3.5 text-body text-brand-900 lg:mt-1">
+            {callout}
+          </div>
+        ) : null}
+      </div>
       {children}
     </header>
   );

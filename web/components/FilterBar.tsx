@@ -1,6 +1,8 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 
+import { buttonClass } from "@/components/Button";
+
 /**
  * The filter bar, as a plain GET form.
  *
@@ -34,30 +36,35 @@ export function FilterBar({
       method="get"
       action={action}
       aria-label="Filters"
-      className="rounded-card border border-hairline bg-surface px-5 py-4 shadow-card"
+      className="rounded-card border border-hairline bg-surface px-5 py-5 shadow-card sm:px-6"
     >
       {/*
-        items-start, not items-end. Fields carry hints of different lengths, so
-        bottom-alignment puts each control at a different height and the row
-        reads as broken. Labels are all one line, so aligning tops lines the
-        controls up.
-      */}
-      <div className="flex flex-wrap items-start gap-4">{children}</div>
+        A grid, not flex-wrap, and the difference is visible at 1200px: six
+        `flex-1` fields put five on the first row and let the sixth stretch to
+        the full width of the card, so a "Rows" select showing "25" ran 1100px
+        wide. It read as a bug because it was one -- flex-wrap has no way to
+        know the last item should keep its column.
 
-      <div className="mt-4 flex flex-wrap items-center gap-3">
-        <button
-          type="submit"
-          className="rounded-control bg-brand-700 px-4 py-2 text-body font-medium text-white hover:bg-brand-800"
-        >
+        auto-fit makes as many 11rem tracks as fit and no more, so an orphaned
+        field keeps the width of the field above it at every viewport, and the
+        column count falls from six to one on its own without a breakpoint per
+        page. Each page passes a different number of fields; none of them has
+        to say so.
+      */}
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] items-start gap-x-5 gap-y-4">
+        {children}
+      </div>
+
+      <div className="mt-5 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-hairline pt-4">
+        <button type="submit" className={buttonClass()}>
           Apply
         </button>
-        <Link
-          href={action}
-          className="text-body text-muted underline hover:text-ink"
-        >
+        <Link href={action} className={buttonClass({ variant: "quiet" })}>
           Reset
         </Link>
-        {note ? <p className="text-caption text-muted">{note}</p> : null}
+        {note ? (
+          <p className="max-w-prose text-caption text-muted">{note}</p>
+        ) : null}
       </div>
     </form>
   );
@@ -75,21 +82,23 @@ export function Field({
   children: ReactNode;
 }) {
   return (
-    <div className="min-w-[10rem] flex-1">
+    <div className="min-w-0">
       <label
         htmlFor={htmlFor}
-        className="block text-caption font-medium text-muted"
+        className="block text-caption font-medium text-muted-strong"
       >
         {label}
       </label>
       {children}
-      {hint ? <p className="mt-1 text-caption text-muted">{hint}</p> : null}
+      {hint ? (
+        <p className="mt-1.5 text-caption leading-snug text-muted">{hint}</p>
+      ) : null}
     </div>
   );
 }
 
 const CONTROL_CLASS =
-  "mt-1 w-full rounded-control border border-hairline bg-surface px-3 py-2 text-body text-ink";
+  "mt-1.5 w-full rounded-control border border-hairline bg-surface px-3 py-2 text-body text-ink transition-colors hover:border-brand-300";
 
 export function SelectField({
   label,

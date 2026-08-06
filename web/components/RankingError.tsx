@@ -1,5 +1,7 @@
 "use client";
 
+import { buttonClass } from "@/components/Button";
+
 /**
  * Faults on a ranking page that are not the API reporting itself degraded.
  *
@@ -37,7 +39,7 @@ export function RankingError({
       <button
         type="button"
         onClick={reset}
-        className="mt-5 rounded-control bg-brand-700 px-4 py-2 text-body font-medium text-white hover:bg-brand-800"
+        className={`mt-5 ${buttonClass()}`}
       >
         Try again
       </button>

@@ -5,6 +5,7 @@ __pycache__/
 out/
 **/service-account*.json
 .DS_Store
+.claude
 
 # Terraform
 terraform/.terraform/

@@ -1,4 +1,4 @@
-import { HATCH_FILL, HatchPatternDefs } from "@/components/HatchPattern";
+import { MeterCell } from "@/components/Meter";
 import { NotReported } from "@/components/NotReported";
 import { formatPercent, isReported } from "@/lib/format";
 
@@ -13,9 +13,9 @@ import { formatPercent, isReported } from "@/lib/format";
  * against.
  *
  * The baseline is the yellow tick, one of the three permitted uses of the flag
- * accent. It is drawn as a dark rule with the yellow on top of it: #FCD116
- * against the grey track is well under the 3:1 that WCAG asks of a non-text
- * indicator, so the darker outline is what actually makes it visible.
+ * accent. <Meter /> draws it as a dark rule with the yellow on top, because
+ * #FCD116 against the grey track is well under the 3:1 that WCAG asks of a
+ * non-text indicator.
  */
 export function ShareVsNational({
   share,
@@ -28,55 +28,11 @@ export function ShareVsNational({
   /** Named for the accessible description, e.g. "by value". */
   label: string;
 }) {
-  const width = 88;
-  const height = 10;
-  const tick = isReported(nacional) ? Math.max(0, Math.min(1, nacional)) : null;
-
   return (
-    <span className="flex items-center justify-end gap-2">
-      <svg
-        aria-hidden="true"
-        width={width}
-        height={height}
-        viewBox={`0 0 ${width} ${height}`}
-        className="inline-block shrink-0 align-middle"
-      >
-        <HatchPatternDefs />
-        <rect
-          width={width}
-          height={height}
-          rx={4}
-          fill={isReported(share) ? "var(--color-hairline)" : HATCH_FILL}
-        />
-        {isReported(share) ? (
-          <rect
-            width={Math.max(0, Math.min(1, share)) * width}
-            height={height}
-            rx={4}
-            fill="var(--color-brand-700)"
-          />
-        ) : null}
-        {tick !== null ? (
-          <>
-            <rect
-              x={Math.min(width - 4, Math.max(0, tick * width - 2))}
-              width={4}
-              height={height}
-              fill="var(--color-accent-fg)"
-            />
-            <rect
-              x={Math.min(width - 2, Math.max(1, tick * width - 1))}
-              width={2}
-              height={height}
-              fill="var(--color-accent)"
-            />
-          </>
-        ) : null}
-      </svg>
-
+    <MeterCell value={share} tone="primary" tick={nacional}>
       {isReported(share) ? (
         <span
-          className="font-medium text-ink"
+          className="tnum font-medium text-ink"
           title={
             isReported(nacional)
               ? `National ${label} for this year: ${formatPercent(nacional)}`
@@ -88,7 +44,7 @@ export function ShareVsNational({
       ) : (
         <NotReported />
       )}
-    </span>
+    </MeterCell>
   );
 }
 
@@ -104,7 +60,7 @@ export function NationalBaselineLabel({
   nacional: number | null;
 }) {
   return (
-    <span className="mt-0.5 flex items-center justify-end gap-1.5 font-normal normal-case">
+    <span className="mt-1 flex items-center justify-end gap-1.5 text-caption font-normal tracking-normal normal-case text-muted">
       <span
         aria-hidden="true"
         className="inline-block h-2.5 w-1 rounded-[1px] bg-accent ring-1 ring-accent-fg"

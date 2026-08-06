@@ -84,28 +84,33 @@ export default async function OverviewPage() {
             title="The pipeline"
             description="Every stage runs daily, orchestrated by Airflow. Nothing on this site is precomputed at build time."
           />
-          <ol className="flex flex-wrap items-stretch gap-2 px-5 py-5">
+          {/*
+            A grid with step numbers, not a flex row with arrows between the
+            items. The arrow was rendered for every stage but the last, which is
+            correct in one line and wrong the moment the row wraps: at most
+            widths the third stage ended a line with an arrow pointing into the
+            margin, and the reader had to work out that the sequence continued
+            below. Numbering carries the order at every width, and nothing has
+            to know where the line breaks.
+          */}
+          <ol className="grid grid-cols-2 gap-2 px-5 py-5 sm:grid-cols-3 sm:px-6 xl:grid-cols-6">
             {PIPELINE.map((stage, index) => (
-              <li key={stage.name} className="flex items-stretch gap-2">
-                <div className="min-w-[8.5rem] rounded-control border border-hairline bg-page px-3 py-2.5">
-                  <p className="text-caption font-semibold text-ink">
-                    {stage.name}
-                  </p>
-                  <p className="text-caption text-muted">{stage.detail}</p>
-                </div>
-                {index < PIPELINE.length - 1 ? (
-                  <span
-                    aria-hidden="true"
-                    className="self-center text-brand-300"
-                  >
-                    →
-                  </span>
-                ) : null}
+              <li
+                key={stage.name}
+                className="min-w-0 rounded-control border border-hairline bg-page px-3 py-2.5"
+              >
+                <p className="text-eyebrow font-semibold uppercase text-muted">
+                  {String(index + 1).padStart(2, "0")}
+                </p>
+                <p className="mt-1 truncate text-caption font-semibold text-ink">
+                  {stage.name}
+                </p>
+                <p className="text-caption text-muted">{stage.detail}</p>
               </li>
             ))}
           </ol>
-          <div className="border-t border-hairline px-5 py-4">
-            <h3 className="text-caption font-semibold text-muted uppercase">
+          <div className="border-t border-hairline px-5 py-4 sm:px-6">
+            <h3 className="text-eyebrow font-semibold text-muted uppercase">
               Rows loaded by the API
             </h3>
             {health ? (
@@ -149,7 +154,7 @@ export default async function OverviewPage() {
             <div className="flex items-start gap-3">
               <span
                 aria-hidden="true"
-                className="hatch mt-0.5 h-5 w-10 shrink-0 rounded-[4px] border border-hairline"
+                className="hatch mt-0.5 h-5 w-10 shrink-0 rounded-swatch border border-hairline"
               />
               <p className="text-caption text-muted-strong">
                 A hatched block means <strong>not reported</strong>. It never
@@ -161,7 +166,7 @@ export default async function OverviewPage() {
             <div className="flex items-start gap-3">
               <span
                 aria-hidden="true"
-                className="mt-0.5 h-5 w-10 shrink-0 rounded-[4px] bg-brand-500"
+                className="mt-0.5 h-5 w-10 shrink-0 rounded-swatch bg-brand-500"
               />
               <p className="text-caption text-muted-strong">
                 Solid blue is a reported figure. The texture, not the colour, is
@@ -181,7 +186,7 @@ export default async function OverviewPage() {
 
       {scope ? (
         <div className="mb-6">
-          <h2 className="mb-3 text-section font-semibold text-ink">
+          <h2 className="mb-3 text-heading font-semibold text-ink">
             National context, {scope.anio}
           </h2>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -260,7 +265,7 @@ export default async function OverviewPage() {
         </div>
       ) : null}
 
-      <h2 className="mb-3 text-section font-semibold text-ink">
+      <h2 className="mb-3 text-heading font-semibold text-ink">
         The four questions
       </h2>
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -268,12 +273,12 @@ export default async function OverviewPage() {
           <Link
             key={question.tag}
             href={question.href}
-            className="min-w-0 rounded-card border border-hairline bg-surface p-5 shadow-card transition-colors hover:border-brand-300 hover:bg-brand-50"
+            className="min-w-0 rounded-card border border-hairline bg-surface p-5 shadow-card transition-[color,background-color,border-color,box-shadow] hover:border-brand-300 hover:bg-brand-50 hover:shadow-card-hover"
           >
-            <p className="text-caption font-semibold tracking-wide text-brand-700 uppercase">
+            <p className="text-eyebrow font-semibold text-brand-700 uppercase">
               {question.tag}
             </p>
-            <h3 className="mt-1.5 text-section font-semibold text-ink">
+            <h3 className="mt-1.5 text-heading font-semibold text-ink">
               {question.title}
             </h3>
             <p className="mt-2 text-body text-muted">{question.body}</p>

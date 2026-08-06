@@ -3,9 +3,9 @@ import Link from "next/link";
 import { Suspense } from "react";
 
 import { PageHeader } from "@/components/AppShell";
-import { Card, CardHeader } from "@/components/Card";
+import { Card, CardFooter, CardHeader } from "@/components/Card";
 import { FilterBar, NumberField, SelectField } from "@/components/FilterBar";
-import { Table, TableScroll, Td, Th } from "@/components/Table";
+import { Table, TableScroll, Td, Th, Tr } from "@/components/Table";
 import { ValorCell } from "@/components/Valor";
 import { DegradedState, EmptyState } from "@/components/states";
 import {
@@ -216,7 +216,7 @@ async function EntidadList({
                 {resultados.map((entidad) => {
                   const subtitle = entitySubtitle(entidad);
                   return (
-                    <tr key={entidad.entidad_sk} className="hover:bg-brand-50">
+                    <Tr key={entidad.entidad_sk}>
                       <Td>
                         <Link
                           href={entityHref(entidad.entidad_sk, anio)}
@@ -260,7 +260,7 @@ async function EntidadList({
                           Suppliers →
                         </Link>
                       </Td>
-                    </tr>
+                    </Tr>
                   );
                 })}
               </tbody>
@@ -268,7 +268,7 @@ async function EntidadList({
           </TableScroll>
         )}
 
-        <footer className="border-t border-hairline px-5 py-4 text-caption text-muted">
+        <CardFooter>
           Any row on{" "}
           <Link
             className="text-brand-700 underline"
@@ -285,7 +285,7 @@ async function EntidadList({
             reporting &amp; execution
           </Link>{" "}
           opens the same drill-down.
-        </footer>
+        </CardFooter>
       </Card>
     </>
   );

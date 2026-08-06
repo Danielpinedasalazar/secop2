@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 
 import { PageHeader } from "@/components/AppShell";
-import { Card, CardHeader, MetricCard } from "@/components/Card";
+import { Card, CardFooter, CardHeader, MetricCard } from "@/components/Card";
 import { UniverseGauge } from "@/components/CoverageGauge";
 import { EjecucionCells } from "@/components/EjecucionCells";
 import { EntityLink } from "@/components/EntityLink";
@@ -13,7 +13,7 @@ import {
 import { NotReported } from "@/components/NotReported";
 import { ScopeStrip } from "@/components/ScopeStrip";
 import { SortableHeader } from "@/components/SortableHeader";
-import { Table, TableScroll, Td, Th } from "@/components/Table";
+import { Table, TableScroll, Td, Th, Tr } from "@/components/Table";
 import { DegradedState, EmptyState } from "@/components/states";
 import { getEjecucion, isDegraded, SecopApiError } from "@/lib/api/client";
 import { API_DEFAULTS, type EjecucionOrderBy } from "@/lib/api/types";
@@ -183,7 +183,7 @@ export default async function EjecucionPage({
         <MetricCard
           label="Excluded by threshold"
           value={formatCount(scope.entidades_excluidas_por_umbral)}
-          detail={`fewer than ${formatCount(scope.min_contratos_finalizados)} finished contracts`}
+          detail={`fewer than ${formatCount(scope.min_contratos_finalizados)} finished contracts, of ${formatCount(scope.entidades_evaluadas)} evaluated`}
         />
         <MetricCard
           label="No payment reported"
@@ -212,14 +212,8 @@ export default async function EjecucionPage({
               label: "Min. finished contracts",
               value: formatCount(scope.min_contratos_finalizados),
             },
-            {
-              label: "Entities evaluated",
-              value: formatCount(scope.entidades_evaluadas),
-            },
-            {
-              label: "Excluded by threshold",
-              value: formatCount(scope.entidades_excluidas_por_umbral),
-            },
+            { label: "Department", value: departamento ?? "All" },
+            { label: "Government level", value: orden ?? "All" },
             {
               label: "Ordered by",
               value:
@@ -245,13 +239,19 @@ export default async function EjecucionPage({
       </div>
 
       {/*
-        3:1 rather than 2:1. Measured at 1440px, a 2:1 split leaves the table
-        726px against the 873px it needs, so the dominant element on the page
-        scrolls sideways on a desktop -- which is the fallback for phones, not a
-        layout.
+        Stacked, like Q1 and Q3, and this page is the one the rule was hardest
+        on. Its 3:1 split genuinely fit at 1440 -- the table measures 822px
+        against the 820px it was given, which is why the earlier comment here
+        recorded a pass. Two pixels is not a fit. At 1280 the same split hands
+        it 700px and the ranking scrolls sideways on a common laptop.
+
+        So all three ranking pages now stack, on one rule rather than three
+        different breakpoints: these tables are 822-1102px intrinsic and no
+        3-of-4 column in this site's range holds them. The companion card lays
+        itself out horizontally on a container query once it has the width.
       */}
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-4">
-        <Card className="xl:col-span-3">
+      <div className="space-y-6">
+        <Card>
           <CardHeader
             title="Entities by execution and coverage"
             description="Every row links to that entity's supplier drill-down. Sorting re-queries the API, so the ranking is always the top of the whole set — not a re-sort of the rows on screen."
@@ -292,7 +292,7 @@ export default async function EjecucionPage({
                 </thead>
                 <tbody>
                   {resultados.map((entidad, index) => (
-                    <tr key={entidad.entidad_sk} className="hover:bg-brand-50">
+                    <Tr key={entidad.entidad_sk}>
                       <Td numeric className="text-muted">
                         {index + 1}
                       </Td>
@@ -307,7 +307,7 @@ export default async function EjecucionPage({
                         side, where a bare median fails at construction.
                       */}
                       <EjecucionCells medida={entidad} />
-                    </tr>
+                    </Tr>
                   ))}
                 </tbody>
               </Table>
@@ -315,7 +315,7 @@ export default async function EjecucionPage({
           )}
         </Card>
 
-        <Card>
+        <Card className="@container">
           <CardHeader
             title="What this page covers"
             description="A ranking cannot show the entities missing from it. These two bars can."
@@ -326,7 +326,7 @@ export default async function EjecucionPage({
             coberturaDelUniverso={scope.cobertura_del_universo}
             entidadesSinPagoReportado={scope.entidades_sin_pago_reportado}
           />
-          <footer className="border-t border-hairline px-5 py-4 text-caption text-muted">
+          <CardFooter>
             <a
               className="text-brand-700 underline"
               href={`https://secop-api-ukfgdstu2q-uc.a.run.app/entidades/ejecucion${buildQuery(params, {})}`}
@@ -335,7 +335,7 @@ export default async function EjecucionPage({
             >
               See the raw API response for this view
             </a>
-          </footer>
+          </CardFooter>
         </Card>
       </div>
     </>

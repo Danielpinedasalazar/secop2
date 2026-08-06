@@ -33,7 +33,7 @@ export function NotReported({
       <span className="inline-flex items-center gap-2" title={label}>
         <span
           aria-hidden="true"
-          className="hatch h-7 w-14 rounded-[4px] border border-hairline"
+          className="hatch h-7 w-14 rounded-swatch border border-hairline"
         />
         <span className="text-body text-muted">{label}</span>
       </span>
@@ -44,7 +44,7 @@ export function NotReported({
     <span className="inline-flex items-center gap-1.5" title={label}>
       <span
         aria-hidden="true"
-        className="hatch h-3.5 w-6 rounded-[3px] border border-hairline"
+        className="hatch h-3.5 w-6 rounded-swatch border border-hairline"
       />
       {/*
         text-muted, not text-unreported. #94A3B8 is the token's colour and it is

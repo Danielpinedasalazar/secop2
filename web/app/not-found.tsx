@@ -1,5 +1,6 @@
 import Link from "next/link";
 
+import { buttonClass } from "@/components/Button";
 import { Card } from "@/components/Card";
 
 export default function NotFound() {
@@ -14,7 +15,7 @@ export default function NotFound() {
       </p>
       <Link
         href="/ejecucion"
-        className="mt-5 inline-block rounded-control bg-brand-700 px-4 py-2 text-body font-medium text-white hover:bg-brand-800"
+        className={`mt-5 ${buttonClass()}`}
       >
         Go to the execution ranking
       </Link>

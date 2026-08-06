@@ -1,6 +1,4 @@
-function Block({ className = "" }: { className?: string }) {
-  return <div className={`animate-pulse rounded-md bg-hairline ${className}`} />;
-}
+import { Block } from "@/components/Skeleton";
 
 /**
  * Shown while the live BigQuery query runs.

@@ -1,5 +1,7 @@
 import Link from "next/link";
 
+import { segmentClass } from "@/components/Button";
+import { CARD_BAND, CardFooter } from "@/components/Card";
 import type { ProveedoresConcentracion } from "@/lib/api/types";
 import { formatCount, formatCurrencyCompact, formatCurrencyExact } from "@/lib/format";
 import { buildQuery, type SearchParams } from "@/lib/search-params";
@@ -36,20 +38,20 @@ export function UnknownSupplierNote({
 
   if (contratos_desconocido === 0) {
     return (
-      <p className="border-t border-hairline px-5 py-4 text-caption text-muted">
+      <CardFooter>
         No contract in this entity-year carries the placeholder supplier ID.
-      </p>
+      </CardFooter>
     );
   }
 
   return (
-    <div className="border-t border-hairline bg-unreported-bg px-5 py-4">
+    <div className={`border-t border-hairline bg-unreported-bg ${CARD_BAND}`}>
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="max-w-prose">
           <h3 className="flex items-center gap-2 text-body font-semibold text-ink">
             <span
               aria-hidden="true"
-              className="hatch h-3.5 w-6 rounded-[3px] border border-hairline"
+              className="hatch h-3.5 w-6 rounded-swatch border border-hairline"
             />
             Unknown supplier
           </h3>
@@ -79,27 +81,19 @@ export function UnknownSupplierNote({
         <div
           role="group"
           aria-label="Unknown supplier in the ranked list"
-          className="flex shrink-0 rounded-control border border-hairline bg-surface p-1"
+          className="flex shrink-0 gap-0.5 rounded-control border border-hairline bg-surface p-1"
         >
           <Link
             href={`${pathname}${buildQuery(params, { incluir_desconocido: undefined })}`}
             aria-current={!proveedor_desconocido_incluido ? "true" : undefined}
-            className={`rounded-[7px] px-3 py-1.5 text-caption ${
-              proveedor_desconocido_incluido
-                ? "text-muted hover:text-ink"
-                : "bg-brand-700 font-medium text-white"
-            }`}
+            className={segmentClass(!proveedor_desconocido_incluido)}
           >
             Excluded
           </Link>
           <Link
             href={`${pathname}${buildQuery(params, { incluir_desconocido: "true" })}`}
             aria-current={proveedor_desconocido_incluido ? "true" : undefined}
-            className={`rounded-[7px] px-3 py-1.5 text-caption ${
-              proveedor_desconocido_incluido
-                ? "bg-brand-700 font-medium text-white"
-                : "text-muted hover:text-ink"
-            }`}
+            className={segmentClass(proveedor_desconocido_incluido)}
           >
             Shown in list
           </Link>

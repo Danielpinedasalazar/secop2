@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 
 import { PageHeader } from "@/components/AppShell";
-import { Card, CardHeader, MetricCard } from "@/components/Card";
+import { Card, CardFooter, CardHeader, MetricCard } from "@/components/Card";
 import { CierreCells } from "@/components/CierreCells";
 import { EntityLink } from "@/components/EntityLink";
 import { FilterBar, NumberField, SelectField } from "@/components/FilterBar";
@@ -9,7 +9,7 @@ import { NotReported } from "@/components/NotReported";
 import { ScopeStrip } from "@/components/ScopeStrip";
 import { NationalBaselineLabel } from "@/components/ShareVsNational";
 import { SortableHeader } from "@/components/SortableHeader";
-import { Table, TableScroll, Td, Th } from "@/components/Table";
+import { Table, TableScroll, Td, Th, Tr } from "@/components/Table";
 import { DegradedState, EmptyState } from "@/components/states";
 import { getCierreAnual, isDegraded, SecopApiError } from "@/lib/api/client";
 import { API_DEFAULTS, type CierreAnualOrderBy } from "@/lib/api/types";
@@ -220,10 +220,17 @@ export default async function CierreAnualPage({
         <MetricCard
           label="Excluded by threshold"
           value={formatCount(scope.entidades_excluidas_por_umbral)}
-          detail={`fewer than ${formatCount(scope.min_contratos)} contracts in ${scope.anio}`}
+          detail={`fewer than ${formatCount(scope.min_contratos)} contracts in ${scope.anio}, of ${formatCount(scope.entidades_evaluadas)} evaluated`}
         />
       </div>
 
+      {/*
+        Same split as Q1: the metric row is what came back, the strip is what
+        was asked for. `Excluded by threshold` appeared in both and sat about
+        150px from its own duplicate, so the strip read as a repeat rather than
+        as the query behind it. Entities evaluated moves into the excluded
+        card's detail, where it is the denominator that figure needs anyway.
+      */}
       <div className="mb-6">
         <ScopeStrip
           items={[
@@ -232,14 +239,8 @@ export default async function CierreAnualPage({
               label: "Min. contracts",
               value: formatCount(scope.min_contratos),
             },
-            {
-              label: "Entities evaluated",
-              value: formatCount(scope.entidades_evaluadas),
-            },
-            {
-              label: "Excluded by threshold",
-              value: formatCount(scope.entidades_excluidas_por_umbral),
-            },
+            { label: "Department", value: departamento ?? "All" },
+            { label: "Government level", value: orden ?? "All" },
             {
               label: "Ordered by",
               value:
@@ -264,8 +265,15 @@ export default async function CierreAnualPage({
         />
       </div>
 
-      <div className="grid grid-cols-1 gap-6 2xl:grid-cols-4">
-        <Card className="2xl:col-span-3">
+      {/*
+        Stacked, for the reason Q1 is -- see the comment there. This table is
+        the wider of the two at 1102px intrinsic, against the 882px a 3-of-4
+        column would give it even at 1536, so the split it used to declare had
+        no viewport where it worked. The baseline card below lays itself out
+        horizontally on its own container query once it has the width.
+      */}
+      <div className="space-y-6">
+        <Card>
           <CardHeader
             title={`Entities by November–December share, ${scope.anio}`}
             description="The yellow tick on each bar is the national share for the same year. A bar that stops short of it is below the national figure, not low in any absolute sense."
@@ -317,7 +325,7 @@ export default async function CierreAnualPage({
                 </thead>
                 <tbody>
                   {resultados.map((entidad, index) => (
-                    <tr key={entidad.entidad_sk} className="hover:bg-brand-50">
+                    <Tr key={entidad.entidad_sk}>
                       <Td numeric className="text-muted">
                         {index + 1}
                       </Td>
@@ -331,7 +339,7 @@ export default async function CierreAnualPage({
                         against.
                       */}
                       <CierreCells medida={entidad} nacional={scope} />
-                    </tr>
+                    </Tr>
                   ))}
                 </tbody>
               </Table>
@@ -339,21 +347,20 @@ export default async function CierreAnualPage({
           )}
         </Card>
 
-        <Card>
+        <Card className="@container">
           <CardHeader
             title="The baseline, and why it is not 16,7 %"
             description="Two months are a sixth of the year by time. Procurement is not spread evenly across months, so time-share is not the null hypothesis either."
           />
-          <div className="space-y-5 px-5 py-5">
-            <BaselineBar
-              label="By contract count"
-              share={scope.share_nacional_contratos}
-            />
-            <BaselineBar
-              label="By value"
-              share={scope.share_nacional_valor}
-            />
-            <p className="border-t border-hairline pt-4 text-caption text-muted">
+          <div className="px-5 py-5 @lg:flex @lg:items-start @lg:gap-8 sm:px-6">
+            <div className="space-y-5 @lg:w-[22rem] @lg:shrink-0">
+              <BaselineBar
+                label="By contract count"
+                share={scope.share_nacional_contratos}
+              />
+              <BaselineBar label="By value" share={scope.share_nacional_valor} />
+            </div>
+            <p className="mt-5 max-w-prose border-t border-hairline pt-4 text-caption text-muted @lg:mt-0 @lg:border-t-0 @lg:pt-0">
               Nationally the count share runs <em>below</em> the sixth of the
               year those two months represent, while the value share runs far
               above it. The year-end effect is in how large the contracts are,
@@ -361,7 +368,7 @@ export default async function CierreAnualPage({
               neither substitutes for the other.
             </p>
           </div>
-          <footer className="border-t border-hairline px-5 py-4 text-caption text-muted">
+          <CardFooter>
             <a
               className="text-brand-700 underline"
               href={`https://secop-api-ukfgdstu2q-uc.a.run.app/entidades/cierre-anual${buildQuery(params, { anio: scope.anio })}`}
@@ -370,7 +377,7 @@ export default async function CierreAnualPage({
             >
               See the raw API response for this view
             </a>
-          </footer>
+          </CardFooter>
         </Card>
       </div>
     </>

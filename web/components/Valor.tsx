@@ -41,7 +41,7 @@ function SinValorNote({
     <span className="block text-caption text-muted">
       <span
         aria-hidden="true"
-        className="hatch mr-1.5 inline-block h-2.5 w-3.5 rounded-[2px] border border-hairline align-middle"
+        className="hatch mr-1.5 inline-block h-2.5 w-3.5 rounded-swatch border border-hairline align-middle"
       />
       {formatCount(contratosSinValor)} report no value
     </span>

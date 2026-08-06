@@ -1,4 +1,4 @@
-import { HATCH_FILL, HatchPatternDefs } from "@/components/HatchPattern";
+import { MeterCell } from "@/components/Meter";
 import { NotReported } from "@/components/NotReported";
 import { formatPercent, isReported } from "@/lib/format";
 
@@ -7,7 +7,7 @@ import { formatPercent, isReported } from "@/lib/format";
  *
  * The track is hatched rather than empty when the rate is null, for the same
  * reason the coverage bar is: an empty track reads as "this bar is short", and
- * a null rate is not a low rate.
+ * a null rate is not a low rate. That rule now lives in <Meter />.
  */
 export function RateBar({
   rate,
@@ -17,43 +17,13 @@ export function RateBar({
   /** Two tones so Q1's count rate and value rate are distinguishable. */
   tone?: "primary" | "secondary";
 }) {
-  const width = 76;
-  const height = 8;
-
   return (
-    <span className="flex items-center justify-end gap-2">
-      <svg
-        aria-hidden="true"
-        width={width}
-        height={height}
-        viewBox={`0 0 ${width} ${height}`}
-        className="inline-block shrink-0 align-middle"
-      >
-        <HatchPatternDefs />
-        <rect
-          width={width}
-          height={height}
-          rx={4}
-          fill={isReported(rate) ? "var(--color-hairline)" : HATCH_FILL}
-        />
-        {isReported(rate) ? (
-          <rect
-            width={Math.max(0, Math.min(1, rate)) * width}
-            height={height}
-            rx={4}
-            fill={
-              tone === "primary"
-                ? "var(--color-brand-700)"
-                : "var(--color-brand-300)"
-            }
-          />
-        ) : null}
-      </svg>
+    <MeterCell value={rate} tone={tone}>
       {isReported(rate) ? (
-        <span className="font-medium text-ink">{formatPercent(rate)}</span>
+        <span className="tnum font-medium text-ink">{formatPercent(rate)}</span>
       ) : (
         <NotReported />
       )}
-    </span>
+    </MeterCell>
   );
 }

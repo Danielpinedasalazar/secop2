@@ -1,17 +1,19 @@
 import type { Metadata } from "next";
 
 import { PageHeader } from "@/components/AppShell";
-import { Card, CardHeader, MetricCard } from "@/components/Card";
+import { Card, CardFooter, CardHeader, MetricCard } from "@/components/Card";
 import { DirectaCells } from "@/components/DirectaCells";
 import {
   DivergenceChart,
   DivergenceChartDescription,
+  widestDivergence,
 } from "@/components/DivergenceChart";
 import { EntityLink } from "@/components/EntityLink";
 import { FilterBar, NumberField, SelectField } from "@/components/FilterBar";
 import { ScopeStrip } from "@/components/ScopeStrip";
 import { SortableHeader } from "@/components/SortableHeader";
-import { Table, TableScroll, Td, Th } from "@/components/Table";
+import { Table, TableScroll, Td, Th, Tr } from "@/components/Table";
+import { ThresholdNotice } from "@/components/ThresholdNotice";
 import { DegradedState, EmptyState } from "@/components/states";
 import {
   getContratacionDirecta,
@@ -107,6 +109,23 @@ export default async function ContratacionDirectaPage({
   const { scope, resultados } = data;
   const facets = deriveFacets(resultados);
 
+  /*
+    Whether this ranking can show the thing the page is about.
+
+    Ten points, and the figure is measured on the rendered chart rather than
+    picked. The plot axis is 206px, so a gap of ten points is a 21px connector
+    -- the shortest line that still reads as a line rather than as one thick
+    dot, and that is the entire visual claim the chart makes.
+
+    Live figures for the default view, all years pooled: the widest gap in the
+    top 25 is 4,1 points, which draws 25 dots. Raising the minimum to 1.000
+    takes it to 49,5. The old code comment recorded 0,0 at the default because
+    it was measured with anio=2024 rather than pooled; both are well inside the
+    saturated case, which is the point.
+  */
+  const widest = widestDivergence(resultados);
+  const saturated = resultados.length > 0 && widest < 0.1;
+
   return (
     <>
       <PageHeader title="Direct contracting" lead={LEAD} callout={CALLOUT} />
@@ -184,6 +203,15 @@ export default async function ContratacionDirectaPage({
         happens over whichever group you asked for.
       </p>
 
+      {/*
+        The metric row answers "what came back"; the scope strip below states
+        "what was asked for". They used to overlap on two of four figures --
+        entities evaluated and excluded by threshold appeared in both, about
+        150px apart -- which made the second block look like a repeat rather
+        than like the query it describes. Splitting them by role removes the
+        duplication and gives the strip something it never showed before: the
+        department and level filters actually in force.
+      */}
       <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <MetricCard
           label="Ranked here"
@@ -206,11 +234,8 @@ export default async function ContratacionDirectaPage({
         />
         <MetricCard
           label="Ranked by"
-          value={
-            <span className="text-section">
-              {scope.order_by === "tasa_valor" ? "Value" : "Contract count"}
-            </span>
-          }
+          size="word"
+          value={scope.order_by === "tasa_valor" ? "Value" : "Contract count"}
           detail="both rates are shown on every row regardless"
         />
       </div>
@@ -227,12 +252,12 @@ export default async function ContratacionDirectaPage({
               value: formatCount(scope.min_contratos),
             },
             {
-              label: "Entities evaluated",
-              value: formatCount(scope.entidades_evaluadas),
+              label: "Department",
+              value: departamento ?? "All",
             },
             {
-              label: "Excluded by threshold",
-              value: formatCount(scope.entidades_excluidas_por_umbral),
+              label: "Government level",
+              value: orden ?? "All",
             },
           ]}
           note={
@@ -251,12 +276,43 @@ export default async function ContratacionDirectaPage({
         />
       </div>
 
-      <div className="grid grid-cols-1 gap-6 2xl:grid-cols-4">
-        <Card className="2xl:col-span-3">
+      {/*
+        Stacked, not split, and the measurement is the argument.
+
+        This was `2xl:grid-cols-4`, which is where the chart came from: below
+        1536px the split never fired and the chart -- drawn for a quarter-width
+        column -- was handed the full 1062px and rendered 1817px tall, 37 % of
+        the page. The obvious repair was to move the breakpoint down to `xl`,
+        the way Q4 has it.
+
+        That repair is wrong here, because this table is not Q4's. Six columns,
+        two of them money with a denominator underneath, and an entity name up
+        to 20rem: its intrinsic width is 1027px, against the 820px a 3-of-4
+        column gives it at 1440 and 882px even at 1536. There is no viewport in
+        this site's range where the split leaves the table unscrolled -- so the
+        original layout would have traded a stretched chart for a table that
+        scrolls sideways on the page where it is the entire point.
+
+        Full width for the table, then. The chart card below it is no longer a
+        stretched sliver: @container lays it out horizontally once it has the
+        room, so a full-width card gets the plot beside its legend rather than
+        above it. Q4 keeps its 3:1 split, because its table measures under
+        820px and genuinely fits.
+      */}
+      <div className="space-y-6">
+        <Card>
           <CardHeader
             title="Entities by direct-contracting rate"
             description="Both rates on every row, because they disagree. Every row links to that entity's supplier drill-down."
           />
+          {saturated ? (
+            <ThresholdNotice
+              widest={widest}
+              raiseTo={DIVERGENCE_THRESHOLD_HINT}
+              currentMinimum={scope.min_contratos}
+              href={`${PATH}${buildQuery(params, { min_contratos: DIVERGENCE_THRESHOLD_HINT })}`}
+            />
+          ) : null}
           {resultados.length === 0 ? (
             <EmptyState
               threshold={scope.min_contratos}
@@ -294,15 +350,18 @@ export default async function ContratacionDirectaPage({
                 </thead>
                 <tbody>
                   {resultados.map((entidad, index) => (
-                    <tr key={entidad.entidad_sk} className="hover:bg-brand-50">
+                    <Tr key={entidad.entidad_sk}>
                       <Td numeric className="text-muted">
                         {index + 1}
                       </Td>
                       <Td>
-                        <EntityLink entidad={entidad} anio={scope.anio ?? undefined} />
+                        <EntityLink
+                          entidad={entidad}
+                          anio={scope.anio ?? undefined}
+                        />
                       </Td>
                       <DirectaCells medida={entidad} />
-                    </tr>
+                    </Tr>
                   ))}
                 </tbody>
               </Table>
@@ -310,18 +369,14 @@ export default async function ContratacionDirectaPage({
           )}
         </Card>
 
-        <Card>
+        <Card className="@container">
           <CardHeader
             title="Where the two rates disagree"
             description="One row per entity, both rates on a shared axis."
           />
           <DivergenceChartDescription filas={resultados} />
-          <DivergenceChart
-            filas={resultados}
-            raiseThresholdTo={DIVERGENCE_THRESHOLD_HINT}
-            raiseThresholdHref={`${PATH}${buildQuery(params, { min_contratos: DIVERGENCE_THRESHOLD_HINT })}`}
-          />
-          <footer className="border-t border-hairline px-5 py-4 text-caption text-muted">
+          <DivergenceChart filas={resultados} />
+          <CardFooter>
             <a
               className="text-brand-700 underline"
               href={`https://secop-api-ukfgdstu2q-uc.a.run.app/entidades/contratacion-directa${buildQuery(params, {})}`}
@@ -330,7 +385,7 @@ export default async function ContratacionDirectaPage({
             >
               See the raw API response for this view
             </a>
-          </footer>
+          </CardFooter>
         </Card>
       </div>
     </>

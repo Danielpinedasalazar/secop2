@@ -1,4 +1,5 @@
 import { HATCH_FILL, HatchPatternDefs } from "@/components/HatchPattern";
+import { Meter } from "@/components/Meter";
 import { formatCount, formatPercent } from "@/lib/format";
 
 /**
@@ -8,29 +9,14 @@ import { formatCount, formatPercent } from "@/lib/format";
  * the hatched remainder is the share that record none. The remainder is hatched
  * rather than left empty because an empty track reads as "the bar stops here",
  * and what it actually means is "we do not know about this part" -- the same
- * distinction the null median carries, drawn the same way.
+ * distinction the null median carries, drawn the same way. That is what
+ * `remainder="unreported"` means on <Meter />, and this is its only caller.
  *
- * aria-hidden: the percentage and the counts are rendered as text next to it,
- * so announcing the bar as well would repeat the row.
+ * aria-hidden lives on <Meter />: the percentage and the counts are rendered as
+ * text next to it, so announcing the bar as well would repeat the row.
  */
 export function CoverageBar({ cobertura }: { cobertura: number }) {
-  const width = 96;
-  const height = 8;
-  const filled = Math.max(0, Math.min(1, cobertura)) * width;
-
-  return (
-    <svg
-      aria-hidden="true"
-      width={width}
-      height={height}
-      viewBox={`0 0 ${width} ${height}`}
-      className="inline-block align-middle"
-    >
-      <HatchPatternDefs />
-      <rect width={width} height={height} rx={4} fill={HATCH_FILL} />
-      <rect width={filled} height={height} rx={4} fill="var(--color-brand-500)" />
-    </svg>
-  );
+  return <Meter value={cobertura} tone="mid" remainder="unreported" />;
 }
 
 /**
@@ -69,11 +55,17 @@ export function UniverseGauge({
     entidadesEnAlcance > 0 ? entidadesSinPagoReportado / entidadesEnAlcance : 0;
 
   return (
-    <div className="px-5 py-4">
+    <div className="px-5 py-5 @lg:flex @lg:items-start @lg:gap-8 sm:px-6">
+      {/*
+        max-w caps the upscale. preserveAspectRatio="none" means this drawing
+        cannot distort the way an uncapped chart does -- the bars just stretch --
+        but at full page width two 14px rules spanning 1100px stop reading as a
+        gauge and start reading as a divider, so it is bounded like the rest.
+      */}
       <svg
         aria-hidden="true"
         viewBox="0 0 240 74"
-        className="w-full"
+        className="w-full max-w-[22rem] shrink-0 @lg:w-[22rem]"
         preserveAspectRatio="none"
         role="presentation"
       >
@@ -113,7 +105,7 @@ export function UniverseGauge({
         />
       </svg>
 
-      <dl className="mt-4 space-y-3 text-caption">
+      <dl className="mt-4 max-w-prose space-y-3 text-caption @lg:mt-0 @lg:flex-1">
         <div>
           <dt className="text-muted">In the execution mart</dt>
           <dd className="tnum text-ink">

@@ -1,5 +1,7 @@
 import Link from "next/link";
 
+import { buttonClass } from "@/components/Button";
+
 import { Card } from "@/components/Card";
 import { formatCount } from "@/lib/format";
 
@@ -89,7 +91,7 @@ export function EmptyState({
       </p>
       <Link
         href={resetHref}
-        className="mt-5 inline-block rounded-control bg-brand-700 px-4 py-2 text-body font-medium text-white hover:bg-brand-800"
+        className={`mt-5 ${buttonClass()}`}
       >
         Reset filters
       </Link>

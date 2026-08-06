@@ -4,11 +4,12 @@ import { notFound } from "next/navigation";
 import { Suspense } from "react";
 
 import { PageHeader } from "@/components/AppShell";
-import { Card, CardHeader, MetricCard } from "@/components/Card";
+import { segmentClass } from "@/components/Button";
+import { Card, CardFooter, CardHeader, MetricCard } from "@/components/Card";
 import { EntidadSkeleton } from "@/components/EntidadSkeleton";
 import { NotReported } from "@/components/NotReported";
 import { ShareBar } from "@/components/ShareBar";
-import { Table, TableScroll, Td, Th } from "@/components/Table";
+import { Table, TableScroll, Td, Th, Tr } from "@/components/Table";
 import { UnknownSupplierNote } from "@/components/UnknownSupplier";
 import { Valor, ValorCell } from "@/components/Valor";
 import { DegradedState } from "@/components/states";
@@ -203,22 +204,31 @@ async function EntidadDetail({
           it. Q4 rows arrive with the site default because that mart has no year
           dimension at all.
         */}
-        <nav aria-label="Year" className="mt-6 flex flex-wrap items-center gap-2">
-          <span className="text-caption font-medium text-muted">Year</span>
-          {years.map((year) => (
-            <Link
-              key={year}
-              href={`${pathname}${buildQuery(query, { anio: year })}`}
-              aria-current={year === scope.anio ? "page" : undefined}
-              className={`tnum rounded-control px-3 py-1.5 text-body ${
-                year === scope.anio
-                  ? "bg-brand-700 font-medium text-white"
-                  : "border border-hairline bg-surface text-muted hover:text-ink"
-              }`}
-            >
-              {year}
-            </Link>
-          ))}
+        <nav
+          aria-label="Year"
+          className="mt-6 flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-hairline pt-5"
+        >
+          <span className="text-eyebrow font-semibold uppercase text-muted">
+            Year
+          </span>
+          {/*
+            One segmented control rather than a row of loose pills. The state
+            is a query parameter, so each item is a link and the whole thing
+            works with no JavaScript -- the same pattern as the unknown-supplier
+            toggle below, and now literally the same styling function.
+          */}
+          <span className="flex flex-wrap gap-0.5 rounded-control border border-hairline bg-surface p-1">
+            {years.map((year) => (
+              <Link
+                key={year}
+                href={`${pathname}${buildQuery(query, { anio: year })}`}
+                aria-current={year === scope.anio ? "page" : undefined}
+                className={`tnum ${segmentClass(year === scope.anio)}`}
+              >
+                {year}
+              </Link>
+            ))}
+          </span>
         </nav>
       </PageHeader>
 
@@ -286,9 +296,9 @@ async function EntidadDetail({
               <tbody>
                 {filas.map(({ proveedor, unknown, rank: posicion }) => {
                   return (
-                    <tr
+                    <Tr
                       key={proveedor.proveedor_sk}
-                      className={unknown ? "bg-unreported-bg" : "hover:bg-brand-50"}
+                      variant={unknown ? "muted" : "default"}
                     >
                       <Td numeric className="text-muted">
                         {/*
@@ -335,7 +345,7 @@ async function EntidadDetail({
                           unknown={unknown}
                         />
                       </Td>
-                    </tr>
+                    </Tr>
                   );
                 })}
               </tbody>
@@ -355,7 +365,7 @@ async function EntidadDetail({
           the fact table, and the figure comes from the job's own statistics
           rather than from an estimate. A BigQuery cache hit bills nothing.
         */}
-        <footer className="border-t border-hairline px-5 py-4 text-caption text-muted">
+        <CardFooter>
           {/*
             A cache hit reports bytes_facturados as 0, which is true -- nothing
             was billed -- but "scanned 0 B" reads as "did no work", and the work
@@ -379,7 +389,7 @@ async function EntidadDetail({
           )}{" "}
           It is the only endpoint here that reads the 5.5M-row fact table; the
           three rankings are served from the API&apos;s memory.
-        </footer>
+        </CardFooter>
       </Card>
     </>
   );

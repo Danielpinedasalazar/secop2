@@ -1,4 +1,4 @@
-import { HATCH_FILL, HatchPatternDefs } from "@/components/HatchPattern";
+import { MeterCell } from "@/components/Meter";
 import { NotReported } from "@/components/NotReported";
 import { formatPercent, isReported } from "@/lib/format";
 
@@ -18,51 +18,13 @@ export function ShareBar({
   share: number | null;
   unknown?: boolean;
 }) {
-  const width = 88;
-  const height = 8;
-
-  if (!isReported(share)) {
-    return (
-      <span className="flex items-center justify-end gap-2">
-        <svg
-          aria-hidden="true"
-          width={width}
-          height={height}
-          viewBox={`0 0 ${width} ${height}`}
-          className="inline-block align-middle"
-        >
-          <HatchPatternDefs />
-          <rect width={width} height={height} rx={4} fill={HATCH_FILL} />
-        </svg>
-        <NotReported />
-      </span>
-    );
-  }
-
   return (
-    <span className="flex items-center justify-end gap-2">
-      <svg
-        aria-hidden="true"
-        width={width}
-        height={height}
-        viewBox={`0 0 ${width} ${height}`}
-        className="inline-block align-middle"
-      >
-        <HatchPatternDefs />
-        <rect
-          width={width}
-          height={height}
-          rx={4}
-          fill="var(--color-hairline)"
-        />
-        <rect
-          width={Math.max(0, Math.min(1, share)) * width}
-          height={height}
-          rx={4}
-          fill={unknown ? HATCH_FILL : "var(--color-brand-500)"}
-        />
-      </svg>
-      <span className="font-medium text-ink">{formatPercent(share)}</span>
-    </span>
+    <MeterCell value={share} tone="mid" fill={unknown ? "hatched" : "solid"}>
+      {isReported(share) ? (
+        <span className="tnum font-medium text-ink">{formatPercent(share)}</span>
+      ) : (
+        <NotReported />
+      )}
+    </MeterCell>
   );
 }

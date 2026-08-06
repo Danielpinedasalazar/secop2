@@ -70,21 +70,94 @@
 
   --radius-card: 12px;
   --radius-control: 10px;
+  /*
+   * Two more, because the arbitrary values had multiplied. rounded-[2px],
+   * [3px], [4px], [6px] and [7px] were all in use, chosen per call site, and
+   * nothing recorded why a hatch swatch was 3px in one component and 4px in
+   * the next. `swatch` is for the small hatched blocks and legend keys;
+   * `chip` is for controls nested inside a control, where radius-control
+   * would sit flush against its parent's corner.
+   */
+  --radius-swatch: 3px;
+  --radius-chip: 6px;
 
   --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.06);
+  /*
+   * Hover only, and deliberately barely there. The brief asks for premium
+   * rather than floating: this is one step up from resting, enough to
+   * confirm a card is a link, not enough to lift it off the page.
+   */
+  --shadow-card-hover:
+    0 2px 8px rgba(16, 24, 40, 0.07), 0 1px 2px rgba(16, 24, 40, 0.06);
 
-  --text-title: 30px;
-  --text-title--line-height: 36px;
-  --text-metric: 28px;
-  --text-metric--line-height: 34px;
-  --text-section: 16px;
-  --text-section--line-height: 24px;
+  /*
+   * Type scale.
+   *
+   * Re-ramped so the data outranks the chrome. The previous scale ran
+   * 30/28/16/14/12, which put the page title (30) and a KPI (28) within two
+   * pixels of each other -- so a heading competed with the number it was
+   * introducing, and `section` at 16px sat two pixels above body, which is
+   * not a step a reader can see. The result was two clusters and no middle.
+   *
+   * Now `metric` (30) is the largest thing on any page and `title` (28) is
+   * second, which is the correct order for an analytics product: the number
+   * is the content, the heading is the label. Tracking tightens as size
+   * grows -- Inter sets loose at display sizes -- and opens on the uppercase
+   * eyebrow, where it is what makes small caps legible.
+   */
+  --text-metric: 30px;
+  --text-metric--line-height: 36px;
+  --text-metric--letter-spacing: -0.022em;
+  /* For a metric slot holding a word rather than a figure ("Value"). */
+  --text-metric-sm: 20px;
+  --text-metric-sm--line-height: 26px;
+  --text-metric-sm--letter-spacing: -0.015em;
+
+  --text-title: 28px;
+  --text-title--line-height: 34px;
+  --text-title--letter-spacing: -0.021em;
+  /* Standalone headings that group cards, above the card layer itself. */
+  --text-heading: 18px;
+  --text-heading--line-height: 26px;
+  --text-heading--letter-spacing: -0.014em;
+  --text-section: 15px;
+  --text-section--line-height: 22px;
+  --text-section--letter-spacing: -0.006em;
+
+  /*
+   * Lead prose. Was `section`, which meant a card's <h2> and a page's
+   * opening paragraph were the same token -- so retuning either one moved
+   * the other. A lead is long-form and needs the looser leading; a card
+   * heading is one line and does not.
+   */
+  --text-lead: 16px;
+  --text-lead--line-height: 26px;
+
+  /*
+   * Body and caption keep their size. They set every table row in the app,
+   * and the brief asks for better hierarchy, not denser or looser data. Only
+   * the leading opens by a pixel, which is what stops a three-line cell from
+   * reading as one block.
+   */
   --text-body: 14px;
-  --text-body--line-height: 20px;
+  --text-body--line-height: 21px;
   --text-caption: 12px;
-  --text-caption--line-height: 16px;
+  --text-caption--line-height: 17px;
+  /* Uppercase labels: column heads, metric labels, eyebrows. */
+  --text-eyebrow: 11px;
+  --text-eyebrow--line-height: 14px;
+  --text-eyebrow--letter-spacing: 0.06em;
 
   --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+
+  /*
+   * Motion. One curve, two durations, both under the 200ms the brief sets.
+   * Set as Tailwind's defaults so `transition-colors` at any call site picks
+   * them up without a duration utility beside it.
+   */
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --default-transition-timing-function: var(--ease-standard);
+  --default-transition-duration: 140ms;
 }
 
 /**
@@ -128,4 +201,27 @@ body {
   outline: 2px solid var(--color-brand-600);
   outline-offset: 2px;
   border-radius: 3px;
+}
+
+/**
+ * Reduced motion, enforced globally rather than per component.
+ *
+ * The skeletons are the reason this is not optional. RankingSkeleton and
+ * EntidadSkeleton run `animate-pulse` for as long as the request takes, and on
+ * the entity drill-down that is a genuine ~25 s of a full-page pulsing block --
+ * for a reader with a vestibular disorder that is the worst thing on the site,
+ * and it was running unconditionally.
+ *
+ * Scoped to the two properties rather than `all`, so it cannot silently break a
+ * layout that depends on a transform.
+ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
